@@ -46,7 +46,7 @@ def format_scan_context() -> str:
         '• ⚪ NO TRADE — Flat market or sideways move (skip round)\n\n'
         '1️⃣ Open BCGAME Up/Down and choose any room of your choice ($1–$50, $50–$100, $100–$200+).\n\n'
         '2️⃣ Watch the round timer on BC.GAME.\n\n'
-        '3️⃣ Best Timing: Tap ⚡ Scan Market when the countdown is around 8s to 12s remaining. This gives you a comfortable 5–7 seconds to switch to BC.Game and place your trade with zero rush.'
+        '3️⃣ Best Timing: Tap ⚡ BTC 5s Signal when the clock is dropping from 12 down to 8 seconds. This gives you a comfortable 5–7 seconds to switch to BC.Game and place your trade with zero rush.'
     )
 
 
@@ -57,9 +57,9 @@ def _entry_window_text(signal: Signal) -> str:
     if round_meta.get('source') == 'DETRADE_SYNC':
         remaining = round_meta.get('remaining_seconds_at_scan')
         if isinstance(remaining, (int, float)):
-            lines.append(f'⏱️ Entry window: ~{float(remaining):.1f}s\n')
-
-    pass
+            lines.append(f'⏱️ Entry window: ~{float(remaining):.1f}s remaining (Ideal: 12 down to 8)\n')
+    else:
+        lines.append('⏱️ Best Entry: Place trade when clock is dropping from 12 down to 8 seconds\n')
     return ''.join(lines)
 
 

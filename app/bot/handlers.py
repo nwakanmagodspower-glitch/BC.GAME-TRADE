@@ -14,6 +14,7 @@ from app.services.user_signals import UserSignalService
 settings = get_settings()
 
 SIGNAL_BUTTON = '⚡ BTC 5s Signal'
+STATS_BUTTON = '📊 Win Stats'
 HELP_BUTTON = 'ℹ️ How It Works'
 SUPPORT_BUTTON = '🆘 Support'
 
@@ -120,7 +121,7 @@ def _button(label: str, data: str) -> InlineKeyboardMarkup:
 
 def _approved_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        [[SIGNAL_BUTTON], [HELP_BUTTON, SUPPORT_BUTTON]],
+        [[SIGNAL_BUTTON], [STATS_BUTTON, HELP_BUTTON], [SUPPORT_BUTTON]],
         resize_keyboard=True,
         is_persistent=True,
     )
@@ -155,7 +156,7 @@ async def _send_help(chat) -> None:
         '2️⃣ WAIT FOR A FRESH ROUND\n'
         'Watch the round timer on BC.GAME and wait for a new order countdown to begin (~15–20s).\n\n'
         '3️⃣ SCAN FOR SIGNAL\n'
-        'Watch the countdown on BC.GAME. Tap ⚡ BTC 5s Signal when the countdown is between 8s to 12s remaining for maximum comfort and accuracy.\n\n'
+        'Watch the countdown on BC.GAME. Tap ⚡ BTC 5s Signal when the clock is dropping from 12 down to 8 seconds for maximum comfort and accuracy.\n\n'
         '4️⃣ READ THE SIGNAL GUIDE\n'
         '🟢 UP — Strong upward move\n'
         '🔴 DOWN — Strong downward move\n'
@@ -167,6 +168,20 @@ async def _send_help(chat) -> None:
         'End Rate > Start Rate → UP wins\n'
         'End Rate ≤ Start Rate → DOWN wins'
     )
+
+
+async def _send_stats(chat, db) -> None:
+    from app.services.trading_stats import format_stats_message, get_performance_stats
+    stats = get_performance_stats(db)
+    msg = format_stats_message(stats)
+    await chat.send_message(msg)
+
+
+async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_chat:
+        return
+    with SessionLocal() as db:
+        await _send_stats(update.effective_chat, db)
 
 
 async def _send_support(chat) -> None:
@@ -515,6 +530,8 @@ async def text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
             text = update.message.text.strip()
             if text == SIGNAL_BUTTON:
                 await _run_signal_scan(update.effective_chat, db, user)
+            elif text in (STATS_BUTTON, '/stats'):
+                await _send_stats(update.effective_chat, db)
             elif text == HELP_BUTTON:
                 await _send_help(update.effective_chat)
             elif text == SUPPORT_BUTTON:
@@ -646,6 +663,10 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if query.data in {'menu:signal', 'menu:scan_now'}:
             await query.answer('Scanning live BTC market…')
             await _run_signal_scan(query.message.chat, db, user)
+            return
+        if query.data in {'menu:stats', 'menu:performance'}:
+            await query.answer()
+            await _send_stats(query.message.chat, db)
             return
         if query.data == 'menu:help':
             await query.answer()

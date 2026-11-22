@@ -6,7 +6,7 @@ from app.bot.admin_handlers import (
 )
 from app.bot.handlers import (
     admin_review_callback, channel_gate_callback, chat_member_update, menu_callback,
-    onboarding_callback, photo_input, session_discipline_callback, start, text_input,
+    onboarding_callback, photo_input, session_discipline_callback, start, stats_command, text_input,
 )
 from app.bot.round_status_handler import round_status_command
 from app.bot.preflight_handler import preflight_command
@@ -33,6 +33,7 @@ def build_telegram_application() -> Application | None:
     application.add_handler(CommandHandler('round_status', round_status_command))
     application.add_handler(CommandHandler('preflight', preflight_command))
     application.add_handler(CommandHandler('set_token', set_token_command))
+    application.add_handler(CommandHandler('stats', stats_command))
     application.add_handler(CallbackQueryHandler(broadcast_callback, pattern=r'^adminops:broadcast_(confirm|cancel):'))
     application.add_handler(CallbackQueryHandler(admin_ops_callback, pattern=r'^adminops:'))
     application.add_handler(CallbackQueryHandler(admin_review_callback, pattern=r'^admin:'))

@@ -142,6 +142,7 @@ class DeTradeObserver:
         self._force_credential_refresh = False
         self._last_tick_price: float | None = None
         self._tick_counter: int = 0
+        self._last_expiry_alert_monotonic: float = 0.0
         self.completed_rounds: dict[str, dict[str, Any]] = {}
 
     @staticmethod
@@ -507,6 +508,7 @@ class DeTradeObserver:
             self.latest = None
             self.last_error = 'DeTrade authorization expired or requires refresh.'
             self._observation_event.set()
+            await self.notify_owner_token_alert('auth_failure')
             return False
 
         # 1. Check for synthetic kline ticker updates
@@ -731,6 +733,34 @@ class DeTradeObserver:
                 self.last_error = 'DeTrade timer probe timed out.'
                 return None
 
+    async def notify_owner_token_alert(self, reason: str = 'expired') -> None:
+        """Send a rate-limited alert to the bot owner if the DeTrade token is missing or expired."""
+        now = time.monotonic()
+        if self._last_expiry_alert_monotonic and (now - self._last_expiry_alert_monotonic) < 14400:
+            return
+        self._last_expiry_alert_monotonic = now
+
+        if not settings.owner_telegram_id or not settings.telegram_bot_token:
+            return
+
+        try:
+            alert_text = (
+                "⚠️ *BCGAME AI BOT — Token Notice*\n\n"
+                "The DeTrade WebSocket token is missing or has expired.\n"
+                "The bot is safely operating in Spot Fallback mode.\n\n"
+                "👉 *To reconnect the live BC.Game round clock:*\n"
+                "Send `/set_token <token>` in this chat."
+            )
+            url = f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage"
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                await client.post(url, json={
+                    "chat_id": settings.owner_telegram_id,
+                    "text": alert_text,
+                    "parse_mode": "Markdown",
+                })
+        except Exception:
+            pass
+
     async def _run(self) -> None:
         backoff = max(1.0, settings.detrade_reconnect_seconds)
         while not self._stop.is_set():
@@ -739,6 +769,7 @@ class DeTradeObserver:
             )
             if credentials is None:
                 self.last_error = 'DeTrade authorization is not available yet.'
+                await self.notify_owner_token_alert('credentials_unavailable')
                 await asyncio.sleep(min(backoff, 5.0))
                 backoff = min(backoff * 1.7, settings.detrade_reconnect_max_seconds)
                 continue
