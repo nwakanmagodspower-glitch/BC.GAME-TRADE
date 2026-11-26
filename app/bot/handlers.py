@@ -119,9 +119,13 @@ def _button(label: str, data: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=data)]])
 
 
-def _approved_menu() -> ReplyKeyboardMarkup:
+def _approved_menu(is_admin: bool = False) -> ReplyKeyboardMarkup:
+    if is_admin:
+        keyboard = [[SIGNAL_BUTTON], [STATS_BUTTON, HELP_BUTTON], [SUPPORT_BUTTON]]
+    else:
+        keyboard = [[SIGNAL_BUTTON], [HELP_BUTTON, SUPPORT_BUTTON]]
     return ReplyKeyboardMarkup(
-        [[SIGNAL_BUTTON], [STATS_BUTTON, HELP_BUTTON], [SUPPORT_BUTTON]],
+        keyboard,
         resize_keyboard=True,
         is_persistent=True,
     )
@@ -178,7 +182,11 @@ async def _send_stats(chat, db) -> None:
 
 
 async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.effective_chat:
+    if not update.effective_chat or not update.effective_user:
+        return
+    is_admin = bool(settings.owner_telegram_id and update.effective_user.id == settings.owner_telegram_id)
+    if not is_admin:
+        await update.effective_chat.send_message('🔒 Win stats are reserved for administrators.')
         return
     with SessionLocal() as db:
         await _send_stats(update.effective_chat, db)
@@ -265,7 +273,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 '✅ Access active! Choose what you want to do below.\n\n'
                 '🎯 Universal Signals: Works on ALL rooms ($1–$50, $50–$100, $100–$200+).'
             )
-            await update.effective_chat.send_message(welcome_text, reply_markup=_approved_menu())
+            is_admin = bool(settings.owner_telegram_id and tg_user.id == settings.owner_telegram_id)
+            await update.effective_chat.send_message(welcome_text, reply_markup=_approved_menu(is_admin=is_admin))
             return
         if user.status == UserStatus.SUSPENDED:
             await update.effective_chat.send_message('Your access is suspended. Please contact support.')
@@ -531,7 +540,11 @@ async def text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if text == SIGNAL_BUTTON:
                 await _run_signal_scan(update.effective_chat, db, user)
             elif text in (STATS_BUTTON, '/stats'):
-                await _send_stats(update.effective_chat, db)
+                is_admin = bool(settings.owner_telegram_id and update.effective_user.id == settings.owner_telegram_id)
+                if is_admin:
+                    await _send_stats(update.effective_chat, db)
+                else:
+                    await update.effective_chat.send_message('🔒 Win stats are reserved for administrators.')
             elif text == HELP_BUTTON:
                 await _send_help(update.effective_chat)
             elif text == SUPPORT_BUTTON:
@@ -658,7 +671,8 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         if query.data == 'menu:home':
             await query.answer()
-            await query.message.reply_text('Choose an option below.', reply_markup=_approved_menu())
+            is_admin = bool(settings.owner_telegram_id and query.from_user.id == settings.owner_telegram_id)
+            await query.message.reply_text('Choose an option below.', reply_markup=_approved_menu(is_admin=is_admin))
             return
         if query.data in {'menu:signal', 'menu:scan_now'}:
             await query.answer('Scanning live BTC market…')
@@ -666,7 +680,11 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         if query.data in {'menu:stats', 'menu:performance'}:
             await query.answer()
-            await _send_stats(query.message.chat, db)
+            is_admin = bool(settings.owner_telegram_id and query.from_user.id == settings.owner_telegram_id)
+            if is_admin:
+                await _send_stats(query.message.chat, db)
+            else:
+                await query.message.reply_text('🔒 Win stats are reserved for administrators.')
             return
         if query.data == 'menu:help':
             await query.answer()
@@ -698,11 +716,12 @@ async def channel_gate_callback(update: Update, context: ContextTypes.DEFAULT_TY
             service.set_funnel_step(user, '2_CHANNEL_JOINED')
             await meta_capi_service.send_lead_event(user)
         if user.status == UserStatus.APPROVED:
+            is_admin = bool(settings.owner_telegram_id and query.from_user.id == settings.owner_telegram_id)
             await query.edit_message_text(
                 '⚡ BCGAME AI SIGNALS — VIP ACCESS\n\n'
                 f'👋 Welcome back {query.from_user.first_name or "Trader"}!\n'
                 '✅ Access active! Choose what you want to do below.',
-                reply_markup=_approved_menu(),
+                reply_markup=_approved_menu(is_admin=is_admin),
             )
             return
         await query.edit_message_text('🔓 Terminal Unlocked! Channel membership confirmed.')
