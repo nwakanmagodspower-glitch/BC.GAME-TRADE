@@ -1,5 +1,6 @@
 from sqlalchemy import select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
+from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from app.bot.signal_views import (
@@ -23,6 +24,20 @@ SIGNAL_BUTTON = '⚡ Scan Spread Signal'
 PAIR_BUTTON = '🪙 Switch Pair'
 HELP_BUTTON = 'ℹ️ How It Works'
 SUPPORT_BUTTON = '🆘 Support'
+
+# Legacy persistent ReplyKeyboard labels that existing users may still have cached in Telegram
+LEGACY_SIGNAL_BUTTONS = {'⚡ BTC 5s Signal', '⚡ Scan Market', '⚡ Get Signal'}
+LEGACY_STATS_BUTTONS = {'📊 Win Stats', '📈 Win Stats'}
+
+
+async def _safe_edit_message_text(query, text: str, reply_markup=None) -> None:
+    """Edit callback message safely without crashing on Telegram 'Message is not modified'."""
+    try:
+        await query.edit_message_text(text, reply_markup=reply_markup)
+    except BadRequest as exc:
+        if 'message is not modified' in str(exc).lower():
+            return
+        raise
 
 LOCKED_TERMINAL_TEXT = (
     'See Today’s Live Profits Before You Trade 🇳🇬\n\n'
@@ -424,7 +439,7 @@ async def _send_deposit_step(update: Update, tier_key: str | None = None, edit: 
         markup = _deposit_tiers_keyboard()
 
     if edit and update.callback_query:
-        await update.callback_query.edit_message_text(text, reply_markup=markup)
+        await _safe_edit_message_text(update.callback_query, text, reply_markup=markup)
     elif chat:
         await chat.send_message(text, reply_markup=markup)
 
@@ -452,7 +467,8 @@ async def onboarding_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             goal_labels = {'10k': '₦10,000 / day', '25k': '₦25,000 / day', '50k': '₦50,000+ / day'}
             chosen_goal = goal_labels.get(goal_key, '₦10,000 / day')
             await query.answer()
-            await query.edit_message_text(
+            await _safe_edit_message_text(
+                query,
                 f'🎯 Target Set: {chosen_goal}\n\n'
                 '💡 Every signal gives you the exact Coin, Timer (15s or 30s), Spread, and UP/DOWN direction — even complete beginners can follow in seconds.\n\n'
                 '📊 Step 2: What is your trading experience level?',
@@ -471,7 +487,7 @@ async def onboarding_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
                 'Select the amount you want to fund in your personal BCGAME account to unlock your High/Low Spread AI signals (+100% to +120% payouts):\n\n'
                 '🔒 100% Secure: We never ask for passwords or account access. Your deposit stays in your BCGAME wallet for trading and bank withdrawals.'
             )
-            await query.edit_message_text(text, reply_markup=_deposit_tiers_keyboard())
+            await _safe_edit_message_text(query, text, reply_markup=_deposit_tiers_keyboard())
             return
 
         if query.data.startswith('onboard:tier:'):
@@ -530,6 +546,20 @@ async def text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
             text = update.message.text.strip()
             if text == SIGNAL_BUTTON:
                 await _run_signal_scan(update.effective_chat, db, user)
+            elif text in LEGACY_SIGNAL_BUTTONS:
+                active_pair = UserSignalService(db).get_user_pair(user)
+                await update.effective_chat.send_message(
+                    f'🔄 Menu upgraded to High/Low Spread ({active_pair})! Scanning live market now…',
+                    reply_markup=_approved_menu(),
+                )
+                await _run_signal_scan(update.effective_chat, db, user)
+            elif text in LEGACY_STATS_BUTTONS:
+                active_pair = UserSignalService(db).get_user_pair(user)
+                await update.effective_chat.send_message(
+                    f'🔄 Your menu has been upgraded to High/Low Spread (Active Pair: {active_pair}).\n'
+                    'Use ⚡ Scan Spread Signal or 🪙 Switch Pair below!',
+                    reply_markup=_approved_menu(),
+                )
             elif text == PAIR_BUTTON:
                 await _send_pair_selector(update.effective_chat, db, user)
             elif text == HELP_BUTTON:
@@ -666,8 +696,12 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.answer('Approved access is required.', show_alert=True)
             return
         if query.data == 'menu:home':
+            active_pair = UserSignalService(db).get_user_pair(user)
             await query.answer()
-            await query.message.reply_text('Choose an option below.', reply_markup=_approved_menu())
+            await query.message.reply_text(
+                f'🎯 Active Pair: {active_pair}\nChoose an option below.',
+                reply_markup=_approved_menu(),
+            )
             return
         if query.data in {'menu:signal', 'menu:scan_now'}:
             active_pair = UserSignalService(db).get_user_pair(user)
@@ -677,6 +711,9 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if query.data == 'menu:pairs':
             await query.answer()
             await _send_pair_selector(query.message.chat, db, user)
+            return
+        if query.data == 'menu:stats':
+            await query.answer('Win Stats was retired in High/Low Spread mode.', show_alert=True)
             return
         if query.data == 'menu:help':
             await query.answer()
@@ -693,7 +730,16 @@ async def pair_select_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     query = update.callback_query
     if not query or not query.from_user or not query.data:
         return
-    chosen = query.data.split(':', 2)[2].strip().upper()
+    if not await check_channel_membership(getattr(context, 'bot', None), query.from_user.id):
+        await query.answer('Channel membership required.', show_alert=True)
+        if query.message:
+            await query.message.reply_text(
+                LOCKED_TERMINAL_TEXT,
+                reply_markup=_channel_locked_keyboard(),
+            )
+        return
+    parts = query.data.split(':', 2)
+    chosen = parts[2].strip().upper() if len(parts) == 3 else ''
     if chosen not in SUPPORTED_SPREAD_PAIRS:
         await query.answer('Unsupported pair.', show_alert=True)
         return
@@ -705,10 +751,11 @@ async def pair_select_callback(update: Update, context: ContextTypes.DEFAULT_TYP
             return
         locked_pair = UserSignalService(db).set_user_pair(user, chosen)
     await query.answer(f'Locked to {locked_pair} ✅')
-    await query.edit_message_text(
+    await _safe_edit_message_text(
+        query,
         f'✅ ACTIVE PAIR LOCKED: {locked_pair}\n\n'
         f'1️⃣ Switch your chart on BC.GAME High/Low Spread to {locked_pair}.\n'
-        f'2️⃣ Tap below to scan {locked_pair} anytime!',
+        f'2️⃣ Tap ⚡ Scan {locked_pair} Now below anytime!',
         reply_markup=build_pair_selector_keyboard(locked_pair),
     )
 

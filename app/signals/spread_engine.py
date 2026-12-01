@@ -1,4 +1,4 @@
-"""Quantitative Breakout & Cross-Exchange Lead-Lag Engine for BC.Game / DeTrade High Low Spread."""
+"""Quantitative Dual-Feed Sync & EV Breakout Engine for BC.Game / DeTrade High Low Spread."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -16,9 +16,19 @@ from app.integrations.detrade_spread import (
 from app.integrations.market_data.base import BookTicker, Candle, DepthSnapshot, MarketTick
 from app.integrations.market_data.five_second_bar import FiveSecondBar
 from app.models.entities import SignalDirection
-from app.signals.microstructure.features import calculate_microprice, calculate_obi_l5, calculate_tfi
+from app.signals.microstructure.features import (
+    _ema,
+    _rsi,
+    calculate_microprice,
+    calculate_obi_l5,
+    calculate_tfi,
+)
 
 SPREAD_ENGINE_VERSION = 'SPREAD_BREAKOUT_V1'
+
+
+def _norm_cdf(z: float) -> float:
+    return 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
 
 
 @dataclass(frozen=True)
@@ -42,6 +52,13 @@ class SpreadFeatures:
     realized_30s_move: float
     realized_60s_move: float
     crowd_up_ratio: float | None
+    tfi_2s: float = 0.0
+    basis_dislocation_bps: float = 0.0
+    range_pos_10s: float = 0.5
+    range_10s_bps: float = 0.0
+    macro_1m_bias: str = 'NEUTRAL'
+    macro_rsi_14: float = 50.0
+    dual_feed_synced: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -63,6 +80,8 @@ class SpreadDecision:
     move_to_spread_ratio: float
     stake_tier: str = 'STANDARD'
     stake_recommendation: str = '⚡ Standard Stake'
+    expected_value: float = 0.0
+    win_prob_est: float = 0.5
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -85,6 +104,8 @@ class SpreadDecision:
             'entry_price': self.entry_price,
             'target_price': self.target_price,
             'move_to_spread_ratio': round(self.move_to_spread_ratio, 3),
+            'expected_value': round(self.expected_value, 4),
+            'win_prob_est': round(self.win_prob_est, 4),
             'stake_tier': self.stake_tier,
             'stake_recommendation': self.stake_recommendation,
         }
@@ -102,24 +123,78 @@ def _price_at(ticks: Sequence[MarketTick], bars: Sequence[FiveSecondBar], target
     return fallback
 
 
-def _horizon_typical_move(bars: Sequence[FiveSecondBar], horizon_seconds: int, ref_price: float) -> float:
+def _horizon_typical_move(
+    bars: Sequence[FiveSecondBar],
+    ticks: Sequence[MarketTick],
+    now_ts: float,
+    horizon_seconds: int,
+    ref_price: float,
+) -> float:
     step = max(1, round(horizon_seconds / 5))
-    if len(bars) > step + 2:
-        closes = [b.close for b in bars]
+    recent_bars = list(bars[-20:]) if bars else []
+    hist_move = 0.0
+
+    if len(recent_bars) > step + 2:
+        closes = [b.close for b in recent_bars]
         abs_deltas = sorted(abs(closes[i + step] - closes[i]) for i in range(len(closes) - step))
         if abs_deltas:
-            # 65th percentile represents active actionable excursion
             idx = min(len(abs_deltas) - 1, int(len(abs_deltas) * 0.65))
-            val = abs_deltas[idx]
-            if val > 0:
-                return val
-    if bars:
-        recent_ranges = [b.range for b in bars[-12:] if b.range > 0]
+            hist_move = abs_deltas[idx]
+    elif recent_bars:
+        recent_ranges = [b.range for b in recent_bars[-12:] if b.range > 0]
         if recent_ranges:
             base_5s = median(recent_ranges)
-            return base_5s * math.sqrt(max(1.0, horizon_seconds / 5.0)) * 1.25
-    # Conservative cold-start fallback (~1.8 bps scaled by sqrt(t/15))
-    return ref_price * 0.00018 * math.sqrt(max(1.0, horizon_seconds / 15.0))
+            hist_move = base_5s * math.sqrt(max(1.0, horizon_seconds / 5.0)) * 1.25
+
+    if hist_move <= 0:
+        hist_move = ref_price * 0.00018 * math.sqrt(max(1.0, horizon_seconds / 15.0))
+
+    # Blend in real-time last-10s live burst excursion so newly erupting breakouts aren't
+    # suppressed by quiet bars from 90s ago, while dead chop after an old spike is dampened.
+    ticks_10s = [t.price for t in ticks if t.event_time.timestamp() >= now_ts - 10.0]
+    if len(ticks_10s) >= 3:
+        range_10s = max(ticks_10s) - min(ticks_10s)
+        live_scaled = range_10s * math.sqrt(max(1.0, horizon_seconds / 10.0)) * 0.85
+        if live_scaled > hist_move:
+            return 0.45 * hist_move + 0.55 * live_scaled
+        if live_scaled < hist_move * 0.45 and len(ticks_10s) >= 8:
+            # Market went very quiet in the last 10s despite an older volatility spike
+            return 0.65 * hist_move + 0.35 * live_scaled
+
+    return hist_move
+
+
+def _compute_basis_dislocation_bps(
+    bn_micro: float | None,
+    dt_price: float | None,
+    dt_ts: float | None,
+    binance_ticks: Sequence[MarketTick],
+    detrade_ticks: Sequence[MarketTick],
+) -> float:
+    """Measure instantaneous Binance vs DeTrade basis deviation relative to rolling 15s median basis."""
+    if not bn_micro or not dt_price or dt_price <= 0:
+        return 0.0
+    bn_aligned = _price_at(binance_ticks, (), dt_ts, bn_micro) if dt_ts else bn_micro
+    # Current live basis includes both aligned basis at dt_ts AND any fresh Binance move since dt_ts
+    live_basis_bps = (bn_micro - dt_price) / dt_price * 10000.0
+    if len(detrade_ticks) < 4 or len(binance_ticks) < 4:
+        return 0.0
+
+    sample_bases: list[float] = []
+    for dt_t in detrade_ticks[-24:]:
+        t_sec = dt_t.event_time.timestamp()
+        bn_p = _price_at(binance_ticks, (), t_sec, 0.0)
+        if bn_p > 0 and dt_t.price > 0:
+            sample_bases.append((bn_p - dt_t.price) / dt_t.price * 10000.0)
+
+    if len(sample_bases) < 3:
+        # Fallback: move on Binance since DeTrade's last tick timestamp
+        if bn_aligned > 0:
+            return round((bn_micro - bn_aligned) / bn_aligned * 10000.0, 3)
+        return 0.0
+
+    baseline_bps = median(sample_bases)
+    return round(live_basis_bps - baseline_bps, 3)
 
 
 def build_spread_features(
@@ -141,6 +216,7 @@ def build_spread_features(
     spec = get_pair_spec(norm_pair)
 
     dt_price = detrade_book.mid_price if detrade_book else None
+    dt_ts = detrade_book.event_time.timestamp() if detrade_book else None
     bn_mid = binance_book.mid_price if binance_book else None
     bn_micro = calculate_microprice(binance_book) if binance_book else None
 
@@ -148,22 +224,38 @@ def build_spread_features(
     if entry_price <= 0:
         raise ValueError(f'No valid live price available for {norm_pair}')
 
+    dual_synced = bool(
+        dt_price
+        and bn_micro
+        and dt_ts is not None
+        and abs(now_ts - dt_ts) <= 3.5
+    )
+
     primary_ticks = binance_ticks if len(binance_ticks) >= 3 else detrade_ticks
     primary_bars = detrade_bars if len(detrade_bars) >= 4 else binance_bars
 
-    # Cross-exchange relative 3-second lead: how much Binance moved ahead of DeTrade's 500ms index
+    # Timestamp-aligned Cross-Exchange 3-second Lead:
+    # Anchors DeTrade's 3s window to dt_ts so REST polling age never zeroes out dt_ret_bps!
     relative_lead_bps = 0.0
     if bn_micro and dt_price and binance_ticks and detrade_ticks:
+        anchor_dt = dt_ts if dt_ts is not None else now_ts
         bn_3s_ago = _price_at(binance_ticks, binance_bars, now_ts - 3.0, bn_micro)
-        dt_3s_ago = _price_at(detrade_ticks, detrade_bars, now_ts - 3.0, dt_price)
+        dt_3s_ago = _price_at(detrade_ticks, detrade_bars, anchor_dt - 3.0, dt_price)
         if bn_3s_ago > 0 and dt_3s_ago > 0:
             bn_ret_bps = (bn_micro - bn_3s_ago) / bn_3s_ago * 10000.0
             dt_ret_bps = (dt_price - dt_3s_ago) / dt_3s_ago * 10000.0
             relative_lead_bps = round(bn_ret_bps - dt_ret_bps, 3)
 
+    basis_dislocation_bps = _compute_basis_dislocation_bps(
+        bn_micro, dt_price, dt_ts, binance_ticks, detrade_ticks
+    )
+
     obi_l5 = calculate_obi_l5(binance_depth, binance_book) if binance_book else 0.0
-    tfi_raw, _, _ = calculate_tfi(binance_ticks or detrade_ticks, now_dt, lookback_seconds=5.0)
-    tfi_5s = float(tfi_raw) if tfi_raw is not None else 0.0
+    flow_ticks = binance_ticks or detrade_ticks
+    tfi_5s_raw, _, _ = calculate_tfi(flow_ticks, now_dt, lookback_seconds=5.0)
+    tfi_2s_raw, _, _ = calculate_tfi(flow_ticks, now_dt, lookback_seconds=2.0)
+    tfi_5s = float(tfi_5s_raw) if tfi_5s_raw is not None else 0.0
+    tfi_2s = float(tfi_2s_raw) if tfi_2s_raw is not None else tfi_5s
 
     ref_now = bn_micro or entry_price
     p_2s = _price_at(primary_ticks, primary_bars, now_ts - 2.0, ref_now)
@@ -176,41 +268,66 @@ def build_spread_features(
     d15_bps = ((ref_now - p_15s) / p_15s * 10000.0) if p_15s > 0 else 0.0
     d30_bps = ((ref_now - p_30s) / p_30s * 10000.0) if p_30s > 0 else 0.0
 
-    # Fractal efficiency over recent 10s ticks/bars
+    # Fractal efficiency + 10s Wick Rejection Range Position
     recent_10s = [t for t in primary_ticks if t.event_time.timestamp() >= now_ts - 10.0]
+    range_pos_10s = 0.5
+    range_10s_bps = 0.0
     if len(recent_10s) >= 3:
         path = sum(abs(recent_10s[i].price - recent_10s[i - 1].price) for i in range(1, len(recent_10s)))
         net = abs(recent_10s[-1].price - recent_10s[0].price)
         fractal_eff = round(net / path, 3) if path > 0 else 0.5
+        hi_10 = max(t.price for t in recent_10s)
+        lo_10 = min(t.price for t in recent_10s)
+        span_10 = hi_10 - lo_10
+        if span_10 > 0 and lo_10 > 0:
+            range_10s_bps = round(span_10 / lo_10 * 10000.0, 3)
+            range_pos_10s = round(max(0.0, min(1.0, (recent_10s[-1].price - lo_10) / span_10)), 3)
     elif len(primary_bars) >= 3:
         b3 = primary_bars[-3:]
         path = sum(b.range for b in b3)
         net = abs(b3[-1].close - b3[0].open)
         fractal_eff = round(min(1.0, net / path), 3) if path > 0 else 0.5
+        hi_10 = max(b.high for b in b3)
+        lo_10 = min(b.low for b in b3)
+        if hi_10 > lo_10 > 0:
+            range_10s_bps = round((hi_10 - lo_10) / lo_10 * 10000.0, 3)
+            range_pos_10s = round(max(0.0, min(1.0, (b3[-1].close - lo_10) / (hi_10 - lo_10))), 3)
     else:
         fractal_eff = 0.5
 
-    # Macro 1m or 5s EMA trend context
+    # Fast 5s EMA trend
     ema_trend = 'NEUTRAL'
     if primary_bars and len(primary_bars) >= 9:
         closes = [b.close for b in primary_bars[-21:]]
-        fast = sum(closes[-6:]) / min(6, len(closes))
-        slow = sum(closes) / len(closes)
-        if fast > slow * 1.00005:
+        fast = _ema(closes, 6)
+        slow = _ema(closes, 18)
+        if fast > slow * 1.00006:
             ema_trend = 'BULLISH'
-        elif fast < slow * 0.99995:
-            ema_trend = 'BEARISH'
-    elif binance_candles and len(binance_candles) >= 10:
-        c_closes = [c.close for c in binance_candles[-15:]]
-        if c_closes[-1] > sum(c_closes) / len(c_closes):
-            ema_trend = 'BULLISH'
-        elif c_closes[-1] < sum(c_closes) / len(c_closes):
+        elif fast < slow * 0.99994:
             ema_trend = 'BEARISH'
 
+    # Simultaneous 1-Minute Macro Candle Confluence (EMA-9 vs EMA-21 + RSI-14)
+    macro_1m_bias = 'NEUTRAL'
+    macro_rsi_14 = 50.0
+    if binance_candles and len(binance_candles) >= 22:
+        c_closes = [c.close for c in binance_candles[-35:]]
+        ema9 = _ema(c_closes, 9)
+        ema21 = _ema(c_closes, 21)
+        try:
+            macro_rsi_14 = round(_rsi(c_closes, 14), 1)
+        except ValueError:
+            macro_rsi_14 = 50.0
+        if ema9 > ema21 * 1.00015 and c_closes[-1] >= ema9:
+            macro_1m_bias = 'BULLISH'
+        elif ema9 < ema21 * 0.99985 and c_closes[-1] <= ema9:
+            macro_1m_bias = 'BEARISH'
+        if ema_trend == 'NEUTRAL':
+            ema_trend = macro_1m_bias
+
     bars_for_vol = detrade_bars if len(detrade_bars) >= 6 else binance_bars
-    r15 = _horizon_typical_move(bars_for_vol, 15, entry_price)
-    r30 = _horizon_typical_move(bars_for_vol, 30, entry_price)
-    r60 = _horizon_typical_move(bars_for_vol, 60, entry_price)
+    r15 = _horizon_typical_move(bars_for_vol, primary_ticks, now_ts, 15, entry_price)
+    r30 = _horizon_typical_move(bars_for_vol, primary_ticks, now_ts, 30, entry_price)
+    r60 = _horizon_typical_move(bars_for_vol, primary_ticks, now_ts, 60, entry_price)
 
     return SpreadFeatures(
         game_market=norm_pair,
@@ -232,6 +349,13 @@ def build_spread_features(
         realized_30s_move=r30,
         realized_60s_move=r60,
         crowd_up_ratio=spread_odds_registry.get_up_ratio(norm_pair),
+        tfi_2s=round(tfi_2s, 4),
+        basis_dislocation_bps=basis_dislocation_bps,
+        range_pos_10s=range_pos_10s,
+        range_10s_bps=range_10s_bps,
+        macro_1m_bias=macro_1m_bias,
+        macro_rsi_14=macro_rsi_14,
+        dual_feed_synced=dual_synced,
     )
 
 
@@ -266,22 +390,38 @@ def evaluate_spread_signal(
     bear = 0
     reasons: list[str] = []
     regime = 'Order-Flow Breakout'
+    is_fast_surge = False
+    is_reversal = False
 
-    # 1. Cross-Exchange Binance Lead over DeTrade 500ms Index (up to +3 points — Highest Alpha!)
-    if features.relative_lead_bps >= 0.80:
+    # 1. Dual-Feed Synchronization: Binance Lead + Normalized Basis Dislocation over DeTrade (up to +4 pts)
+    lead_metric = features.relative_lead_bps
+    if abs(features.basis_dislocation_bps) > 0:
+        # Combine return lead and rolling-normalized basis dislocation when they agree
+        if features.relative_lead_bps > 0 and features.basis_dislocation_bps > 0:
+            lead_metric = max(features.relative_lead_bps, 0.6 * features.relative_lead_bps + 0.6 * features.basis_dislocation_bps)
+        elif features.relative_lead_bps < 0 and features.basis_dislocation_bps < 0:
+            lead_metric = min(features.relative_lead_bps, 0.6 * features.relative_lead_bps + 0.6 * features.basis_dislocation_bps)
+
+    if lead_metric >= 0.80:
         bull += 3
+        is_fast_surge = True
         reasons.append(f'Binance leads DeTrade index (+{features.relative_lead_bps:.2f} bps)')
-    elif features.relative_lead_bps >= 0.30:
+        if features.basis_dislocation_bps >= 0.45:
+            bull += 1
+    elif lead_metric >= 0.30:
         bull += 2
         reasons.append(f'positive Binance lead (+{features.relative_lead_bps:.2f} bps)')
-    elif features.relative_lead_bps <= -0.80:
+    elif lead_metric <= -0.80:
         bear += 3
+        is_fast_surge = True
         reasons.append(f'Binance leads DeTrade downward ({features.relative_lead_bps:.2f} bps)')
-    elif features.relative_lead_bps <= -0.30:
+        if features.basis_dislocation_bps <= -0.45:
+            bear += 1
+    elif lead_metric <= -0.30:
         bear += 2
         reasons.append(f'negative Binance lead ({features.relative_lead_bps:.2f} bps)')
 
-    # 2. Order Book L5 Imbalance & Trade Flow Aggression (up to +4 points)
+    # 2. Order Book L5 Imbalance & Dual-Horizon Trade Flow Acceleration
     if features.obi_l5 >= 0.22:
         bull += 2
         reasons.append(f'strong buyer order-book depth (OBI {features.obi_l5:+.2f})')
@@ -293,19 +433,24 @@ def evaluate_spread_signal(
     elif features.obi_l5 <= -0.10:
         bear += 1
 
-    if features.tfi_5s >= 0.28:
+    # Guard against absorbed flow where 2s TFI violently flips against 5s TFI
+    tfi2 = features.tfi_2s
+    if features.tfi_5s >= 0.28 and tfi2 > -0.20:
         bull += 2
+        if tfi2 >= 0.35:
+            is_fast_surge = True
         reasons.append(f'aggressive market buying ({int((features.tfi_5s + 1) * 50)}% buy flow)')
-    elif features.tfi_5s >= 0.12:
+    elif features.tfi_5s >= 0.12 and tfi2 >= -0.10:
         bull += 1
-    elif features.tfi_5s <= -0.28:
+    elif features.tfi_5s <= -0.28 and tfi2 < 0.20:
         bear += 2
+        if tfi2 <= -0.35:
+            is_fast_surge = True
         reasons.append(f'aggressive market selling ({int((1 - features.tfi_5s) * 50)}% sell flow)')
-    elif features.tfi_5s <= -0.12:
+    elif features.tfi_5s <= -0.12 and tfi2 <= 0.10:
         bear += 1
 
     # 3. Multi-Horizon Momentum vs Snapback Exhaustion Defense
-    # Overextended 15s spike (> 9 bps) that is already reversing in 2s + order flow => Mean-Reversion Bounce!
     overextended_pump_reversing = (
         features.delta_15s_bps >= 9.0
         and features.delta_2s_bps <= -0.80
@@ -318,24 +463,27 @@ def evaluate_spread_signal(
     )
 
     if overextended_pump_reversing:
+        is_reversal = True
         bear += 3
         bull = max(0, bull - 2)
         regime = 'Exhaustion Reversal'
         reasons.append(f'overextended +{features.delta_15s_bps:.1f} bps spike reversing downward')
     elif overextended_dump_bouncing:
+        is_reversal = True
         bull += 3
         bear = max(0, bear - 2)
         regime = 'Support Bounce'
         reasons.append(f'oversold {features.delta_15s_bps:.1f} bps drop bouncing upward')
     else:
-        # Healthy directional impulse continuation
         if features.delta_5s_bps >= 1.20 and features.delta_2s_bps >= -0.20:
             bull += 2
+            is_fast_surge = True
             reasons.append(f'accelerating 5s upward impulse (+{features.delta_5s_bps:.2f} bps)')
         elif features.delta_5s_bps >= 0.45:
             bull += 1
         elif features.delta_5s_bps <= -1.20 and features.delta_2s_bps <= 0.20:
             bear += 2
+            is_fast_surge = True
             reasons.append(f'accelerating 5s downward impulse ({features.delta_5s_bps:.2f} bps)')
         elif features.delta_5s_bps <= -0.45:
             bear += 1
@@ -353,17 +501,35 @@ def evaluate_spread_signal(
         elif features.delta_15s_bps <= -0.70:
             bear += 1
 
-    # 4. EMA Structure & Laminar Efficiency
+        # 10-Second Wick Rejection Defense: do not chase breakouts that already pulled back >65% of their 10s range
+        if features.range_10s_bps >= 1.20:
+            if bull > bear and features.range_pos_10s < 0.35:
+                bull = max(0, bull - 2)
+            elif bear > bull and features.range_pos_10s > 0.65:
+                bear = max(0, bear - 2)
+
+    # 4. 5s + 1m Macro EMA/RSI Confluence & Laminar Efficiency
     if features.ema_trend == 'BULLISH':
         bull += 1
     elif features.ema_trend == 'BEARISH':
         bear += 1
 
+    if features.macro_1m_bias == 'BULLISH':
+        if bull >= bear and features.macro_rsi_14 < 76.0:
+            bull += 1
+        elif bear > bull and not is_reversal and features.macro_rsi_14 < 70.0:
+            bear = max(0, bear - 1)
+    elif features.macro_1m_bias == 'BEARISH':
+        if bear >= bull and features.macro_rsi_14 > 24.0:
+            bear += 1
+        elif bull > bear and not is_reversal and features.macro_rsi_14 > 30.0:
+            bull = max(0, bull - 1)
+
     if features.fractal_efficiency >= 0.55:
-        if bull > bear:
+        if bull > bear and not is_reversal:
             bull += 1
             regime = 'Clean Breakout'
-        elif bear > bull:
+        elif bear > bull and not is_reversal:
             bear += 1
             regime = 'Clean Breakdown'
     elif features.fractal_efficiency < 0.22:
@@ -378,8 +544,9 @@ def evaluate_spread_signal(
 
     margin = abs(bull - bear)
     tentative_dir = SignalDirection.UP if bull > bear else (SignalDirection.DOWN if bear > bull else SignalDirection.NO_TRADE)
+    top_score = max(bull, bear)
 
-    # 5. Select Optimal Timer Option (15s vs 30s vs 60s) against Live Spread!
+    # 5. Calibrated Drift-Diffusion Win Probability & Net EV(T) Timer Selection (15s vs 30s vs 60s)
     def _move_for_seconds(sec: int) -> float:
         if sec <= 15:
             return features.realized_15s_move
@@ -389,20 +556,48 @@ def evaluate_spread_signal(
 
     best_opt: SpreadContractOption | None = None
     best_ratio = 0.0
-    best_ev_rank = -999.0
+    best_ev = -999.0
+    best_p_win = 0.50
     dir_key = tentative_dir.value if tentative_dir != SignalDirection.NO_TRADE else 'UP'
+
+    # Base directional z-edge from conviction score + margin
+    base_alpha_z = 0.12 * max(0, top_score - 2) + 0.06 * max(0, margin - 1)
 
     for opt in avail_options:
         typ_move = _move_for_seconds(opt.delay_seconds)
         ratio = typ_move / opt.spread if opt.spread > 0 else 0.0
-        payout_mult = opt.odds_for_direction(dir_key) / 100.0  # e.g. 1.15
-        # Prefer 15s/30s over 60s when ratios are healthy; weight by payout multiplier
-        duration_pref = 1.08 if opt.delay_seconds in (15, 30) else 0.92
-        ev_rank = ratio * payout_mult * duration_pref
-        if ev_rank > best_ev_rank:
-            best_ev_rank = ev_rank
-            best_opt = opt
-            best_ratio = ratio
+        payout_mult = opt.odds_for_direction(dir_key) / 100.0  # e.g. 1.15 for +115%
+
+        # Horizon-regime alignment:
+        # - 15s excels on sharp order-book / cross-exchange lead surges
+        # - 30s excels on multi-bar Trend Continuation & Exhaustion Reversals (absorbs 2-3s click latency + higher odds)
+        if opt.delay_seconds <= 15:
+            horizon_mult = 1.08 if (is_fast_surge and not is_reversal) else 0.90
+        elif opt.delay_seconds <= 30:
+            horizon_mult = 1.10 if (is_reversal or regime == 'Trend Continuation' or not is_fast_surge) else 1.02
+        else:
+            horizon_mult = 0.92
+
+        # Under drifted diffusion X_T ~ N(mu_T, sigma_T^2) with sigma_T ≈ typ_move:
+        # z = alpha_z * horizon_mult - (spread / sigma_T) = alpha_z * horizon_mult - (1 / ratio)
+        barrier_z_penalty = 1.0 / max(ratio, 0.20)
+        z_net = (base_alpha_z * horizon_mult) - (0.72 * barrier_z_penalty)
+        p_win = max(0.05, min(0.82, _norm_cdf(z_net)))
+        ev = (p_win * payout_mult) - (1.0 - p_win)
+
+        # Rank by EV when ratio clears min_move_to_spread; if all fail clearance, pick least-tight ratio for diagnostics
+        rank = ev if ratio >= min_move_to_spread else (ratio - 10.0)
+        if rank > best_ev:
+            best_ev = ev if ratio >= min_move_to_spread else ev
+            if best_opt is None or rank > (
+                ((best_p_win * (best_opt.odds_for_direction(dir_key) / 100.0)) - (1.0 - best_p_win))
+                if best_ratio >= min_move_to_spread
+                else (best_ratio - 10.0)
+            ):
+                best_opt = opt
+                best_ratio = ratio
+                best_p_win = p_win
+                best_ev = ev
 
     assert best_opt is not None
 
@@ -426,11 +621,12 @@ def evaluate_spread_signal(
             move_to_spread_ratio=best_ratio,
             stake_tier='DEFENSIVE',
             stake_recommendation='🛡️ Wait ~10s & Scan Again',
+            expected_value=best_ev,
+            win_prob_est=best_p_win,
         )
 
-    # Gate 2: Directional Conviction Gate
-    top_score = max(bull, bear)
-    if tentative_dir == SignalDirection.NO_TRADE or top_score < min_score or margin < min_margin:
+    # Gate 2: Directional Conviction & Positive Mathematical EV Gate
+    if tentative_dir == SignalDirection.NO_TRADE or top_score < min_score or margin < min_margin or best_ev < 0.02:
         return SpreadDecision(
             direction=SignalDirection.NO_TRADE,
             quality='HOLD / CHOP DETECTED',
@@ -439,13 +635,15 @@ def evaluate_spread_signal(
             margin=margin,
             confidence_pct=50,
             regime_label='Balanced Order Flow',
-            reason='Buyers and sellers are balanced right now; skipping until a clean directional impulse forms.',
+            reason='Buyers and sellers are balanced right now; skipping until a positive-EV breakout impulse forms.',
             selected_option=best_opt,
             entry_price=features.entry_price,
             target_price=None,
             move_to_spread_ratio=best_ratio,
             stake_tier='DEFENSIVE',
             stake_recommendation='🛡️ Skip & Scan Again',
+            expected_value=best_ev,
+            win_prob_est=best_p_win,
         )
 
     target_price = (
@@ -454,8 +652,8 @@ def evaluate_spread_signal(
         else features.entry_price - best_opt.spread
     )
 
-    # Calibrated confidence (84% - 96%) from score + margin + spread clearance ratio
-    raw_conf = 80 + min(10, (top_score - min_score) * 2 + (margin - min_margin) * 2) + (3 if best_ratio >= 2.5 else 0)
+    sync_bonus = 2 if features.dual_feed_synced else 0
+    raw_conf = 80 + min(10, (top_score - min_score) * 2 + (margin - min_margin) * 2) + (3 if best_ratio >= 2.5 else 0) + sync_bonus
     confidence_pct = max(84, min(96, raw_conf))
     quality = 'STRONG' if (top_score >= 6 and margin >= 3 and best_ratio >= 1.8) else 'CONFIRMED'
     tier = 'PRIME' if quality == 'STRONG' else 'STANDARD'
@@ -478,4 +676,6 @@ def evaluate_spread_signal(
         move_to_spread_ratio=best_ratio,
         stake_tier=tier,
         stake_recommendation=rec,
+        expected_value=best_ev,
+        win_prob_est=best_p_win,
     )

@@ -49,7 +49,9 @@ def build_pair_selector_keyboard(current_pair: str | None = None) -> InlineKeybo
                 callback_data=f'pair:select:{pair_key}',
             )
         ])
-    rows.append([InlineKeyboardButton('⚡ Scan Selected Pair Now', callback_data='menu:scan_now')])
+    if bcgame_adapter.spread_url:
+        rows.append([InlineKeyboardButton('🚀 Open High/Low Spread', url=bcgame_adapter.spread_url)])
+    rows.append([InlineKeyboardButton(f'⚡ Scan {active} Now', callback_data='menu:scan_now')])
     return InlineKeyboardMarkup(rows)
 
 

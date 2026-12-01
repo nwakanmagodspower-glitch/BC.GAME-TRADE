@@ -137,6 +137,18 @@ class SignalIntelligenceService:
         max_age = max(float(settings.market_data_max_age_seconds), 5.0)
 
         detrade_ms = detrade_observer.get_index_snapshot(game_market, max_age_seconds=max(6.0, max_age))
+        # Ensure sub-second DeTrade Composite Index alignment on user scan even when WS is in REST fallback
+        if not detrade_observer.connected:
+            dt_age = (
+                (now_dt - detrade_ms.book_ticker.event_time).total_seconds()
+                if (detrade_ms and detrade_ms.book_ticker)
+                else 999.0
+            )
+            if dt_age > 1.2:
+                spec = get_pair_spec(game_market)
+                await detrade_observer.bootstrap_history(spec.detrade_symbol, seconds=10, timeout_seconds=0.9)
+                now_dt = datetime.now(timezone.utc)
+                detrade_ms = detrade_observer.get_index_snapshot(game_market, max_age_seconds=max(6.0, max_age))
         binance_ms = await market_data_service.microstructure_cache.get_snapshot(
             binance_symbol,
             max_book_age_seconds=max_age,
@@ -288,8 +300,12 @@ class SignalIntelligenceService:
             'target_price': decision.target_price,
             'move_to_spread_ratio': round(decision.move_to_spread_ratio, 3),
             'relative_lead_bps': features.relative_lead_bps,
+            'basis_dislocation_bps': features.basis_dislocation_bps,
             'obi_l5': features.obi_l5,
             'tfi_5s': features.tfi_5s,
+            'tfi_2s': features.tfi_2s,
+            'dual_feed_synced': bool(dt_book is not None and bn_book is not None),
+            'detrade_ws_connected': detrade_observer.connected,
         }
 
         return IntelligenceResult(

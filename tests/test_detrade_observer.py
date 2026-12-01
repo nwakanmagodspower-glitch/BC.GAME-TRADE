@@ -112,3 +112,20 @@ async def test_auth_failure_invalidates_credentials_and_rate_limits_alert():
 
     await observer.notify_owner_token_alert('repeat')
     assert observer._last_expiry_alert_monotonic == t1
+
+
+@pytest.mark.asyncio
+async def test_ingest_kline_tick_deduplicates_overlapping_rest_timestamps():
+    observer = DeTradeObserver(FakeProvider())
+    t1 = {'s': 'BTC-USD', 'p': '61200.0', 't': 1796122001000}
+    t2 = {'s': 'BTC-USD', 'p': '61205.0', 't': 1796122001500}
+    t1_old_dup = {'s': 'BTC-USD', 'p': '61200.0', 't': 1796122001000}
+    t2_same_ts = {'s': 'BTC-USD', 'p': '61205.0', 't': 1796122001500}
+
+    assert await observer._ingest_kline_tick(t1, source='REST_BOOTSTRAP') is True
+    assert await observer._ingest_kline_tick(t2, source='REST_BOOTSTRAP') is True
+    # Older timestamp from overlapping poll window is rejected
+    assert await observer._ingest_kline_tick(t1_old_dup, source='REST_BOOTSTRAP') is False
+    # Identical latest timestamp refreshes liveness without duplicating _recent_ticks
+    assert await observer._ingest_kline_tick(t2_same_ts, source='REST_BOOTSTRAP') is True
+    assert len(observer._recent_ticks['BTC-USD']) == 2

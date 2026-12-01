@@ -143,3 +143,95 @@ async def test_spread_status_owner_command_outputs_live_pair_matrix(monkeypatch)
     assert 'BCGAME HIGH/LOW SPREAD STATUS' in sent[0]
     assert 'BTC/USD' in sent[0]
     assert 'XRP/USD' in sent[0]
+
+
+def test_wick_rejection_and_absorbed_flow_prevent_buying_failed_spike():
+    # Bullish 15s move, but 2s flow flipped bearish (-0.40) and price rejected to bottom 20% of 10s range
+    features = SpreadFeatures(
+        game_market='XRP/USD',
+        binance_symbol='XRPUSDT',
+        entry_price=0.9600,
+        binance_mid=0.9600,
+        binance_microprice=0.9600,
+        detrade_price=0.9600,
+        relative_lead_bps=0.10,
+        obi_l5=0.12,               # +1 bull
+        tfi_5s=0.30,               # cancelled because tfi_2s <= -0.20!
+        delta_2s_bps=-0.60,
+        delta_5s_bps=0.50,         # +1 bull
+        delta_15s_bps=0.80,        # +1 bull
+        delta_30s_bps=0.40,
+        fractal_efficiency=0.35,
+        ema_trend='BULLISH',       # +1 bull -> 4 bull before wick rejection (-2) => 2 bull => NO_TRADE!
+        realized_15s_move=0.00020,
+        realized_30s_move=0.00035,
+        realized_60s_move=0.00050,
+        crowd_up_ratio=0.55,
+        tfi_2s=-0.40,
+        range_pos_10s=0.18,
+        range_10s_bps=2.50,
+    )
+    decision = evaluate_spread_signal(features)
+    assert decision.direction == SignalDirection.NO_TRADE
+
+
+@pytest.mark.asyncio
+async def test_legacy_reply_keyboard_buttons_auto_upgrade_user_menu(monkeypatch):
+    from telegram.error import BadRequest
+
+    engine = create_engine('sqlite+pysqlite:///:memory:')
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    monkeypatch.setattr(handlers, 'SessionLocal', Session)
+    monkeypatch.setattr(handlers.settings, 'telegram_channel_id', None)
+
+    with Session() as db:
+        db.add(User(telegram_user_id=707, status=UserStatus.APPROVED, first_name='VIPUser'))
+        db.commit()
+
+    sent_msgs: list[tuple[str, object]] = []
+
+    class DummyChat:
+        async def send_message(self, text: str, reply_markup=None):
+            sent_msgs.append((text, reply_markup))
+
+    scan_called = []
+
+    async def fake_scan(chat, db, user):
+        scan_called.append(user.telegram_user_id)
+
+    monkeypatch.setattr(handlers, '_run_signal_scan', fake_scan)
+
+    # 1. Existing user taps cached '⚡ BTC 5s Signal' -> menu upgraded + scan runs!
+    upd_sig = SimpleNamespace(
+        effective_user=SimpleNamespace(id=707, username='vip', first_name='VIPUser'),
+        effective_chat=DummyChat(),
+        message=SimpleNamespace(text='⚡ BTC 5s Signal', reply_text=AsyncMock()),
+    )
+    await handlers.text_input(upd_sig, SimpleNamespace(bot=None))
+    assert len(sent_msgs) == 1
+    assert 'Menu upgraded to High/Low Spread' in sent_msgs[0][0]
+    assert scan_called == [707]
+
+    # 2. Existing user taps cached '📊 Win Stats' -> menu upgraded cleanly
+    upd_stats = SimpleNamespace(
+        effective_user=SimpleNamespace(id=707, username='vip', first_name='VIPUser'),
+        effective_chat=DummyChat(),
+        message=SimpleNamespace(text='📊 Win Stats', reply_text=AsyncMock()),
+    )
+    await handlers.text_input(upd_stats, SimpleNamespace(bot=None))
+    assert len(sent_msgs) == 2
+    assert 'upgraded to High/Low Spread' in sent_msgs[1][0]
+
+    # 3. Duplicate tap on already-selected pair ignores Telegram 'Message is not modified'
+    async def raise_not_modified(*_a, **_kw):
+        raise BadRequest('Message is not modified: specified new message content and reply markup are exactly the same')
+
+    query = SimpleNamespace(
+        from_user=SimpleNamespace(id=707, username='vip', first_name='VIPUser'),
+        data='pair:select:BTC/USD',
+        answer=AsyncMock(),
+        edit_message_text=raise_not_modified,
+    )
+    await handlers.pair_select_callback(SimpleNamespace(callback_query=query), SimpleNamespace(bot=None))
+    query.answer.assert_called_once()

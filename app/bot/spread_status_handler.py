@@ -1,4 +1,4 @@
-"""Owner-only /spread_status command showing live DeTrade Spread odds & index prices."""
+"""Owner-only /spread_status command showing Dual-Feed Sync & live DeTrade Spread odds/prices."""
 from __future__ import annotations
 
 from telegram import Update
@@ -12,6 +12,7 @@ from app.integrations.detrade_spread import (
     format_spread,
     spread_odds_registry,
 )
+from app.services.market_data import market_data_service
 
 settings = get_settings()
 
@@ -34,11 +35,17 @@ async def spread_status_command(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     status = detrade_observer.status_summary()
-    conn_str = '🟢 WS Connected (Live Odds)' if status['connected'] else '🟡 Public Index + Binance Active'
+    bn_status = '🟢 Connected' if market_data_service.connected else '🔴 Reconnecting'
+    dt_status = (
+        '🟢 Full WS Sync (500ms Index + Live Dynamic Spreads)'
+        if status['connected']
+        else '🟡 Public REST Fallback (send /set_token for Full WS Sync)'
+    )
 
     lines = [
         '🛰 BCGAME HIGH/LOW SPREAD STATUS\n',
-        f'• Feed Status: {conn_str}',
+        f'• Binance Spot WS: {bn_status}',
+        f'• DeTrade Feed: {dt_status}',
         f'• Engine: {settings.strategy_version}\n',
     ]
 
@@ -56,7 +63,7 @@ async def spread_status_command(update: Update, context: ContextTypes.DEFAULT_TY
         lines.append(f'🔹 {pair}: {p_str}{age_str}')
         lines.append('   ' + (' | '.join(opt_parts) if opt_parts else 'Closed'))
 
-    if status.get('last_error'):
-        lines.append(f'\nNote: {status["last_error"]}')
+    if not status['connected']:
+        lines.append('\n💡 Tip: Send /set_token <token> to stream live dynamic Spreads & 500ms WS sync.')
 
     await update.effective_chat.send_message('\n'.join(lines))

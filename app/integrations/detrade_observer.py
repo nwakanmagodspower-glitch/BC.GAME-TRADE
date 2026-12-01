@@ -62,6 +62,7 @@ class DeTradeObserver:
         self._tick_event = asyncio.Event()
         self._force_credential_refresh = False
         self._last_tick_prices: dict[str, float] = {}
+        self._last_tick_ts: dict[str, int] = {}
         self._tick_counter: int = 0
         self._last_expiry_alert_monotonic: float = 0.0
 
@@ -111,8 +112,13 @@ class DeTradeObserver:
             pass
         return updated_odds
 
-    async def bootstrap_history(self, detrade_symbol: str = 'BTC-USD', seconds: int = 120) -> int:
-        """Pre-warm a symbol's 5s bar aggregator from DeTrade's public historical ticker REST API."""
+    async def bootstrap_history(
+        self,
+        detrade_symbol: str = 'BTC-USD',
+        seconds: int = 120,
+        timeout_seconds: float = 8.0,
+    ) -> int:
+        """Pre-warm or refresh a symbol's 5s bar aggregator from DeTrade's public historical ticker REST API."""
         url = f"{settings.detrade_kline_history_url}?symbol={detrade_symbol}&seconds={seconds}"
         headers = {
             'User-Agent': settings.detrade_user_agent,
@@ -120,7 +126,7 @@ class DeTradeObserver:
             'Referer': 'https://detrade.com/',
         }
         try:
-            async with httpx.AsyncClient(timeout=8.0, headers=headers) as client:
+            async with httpx.AsyncClient(timeout=timeout_seconds, headers=headers) as client:
                 resp = await client.get(url)
                 if resp.status_code != 200:
                     return 0
@@ -166,6 +172,18 @@ class DeTradeObserver:
 
         game_market = DETRADE_TO_GAME_MARKET[sym]
         spec = get_pair_spec(game_market)
+
+        prev_ts = self._last_tick_ts.get(sym, 0)
+        if t < prev_ts:
+            # Skip already-ingested historical ticks from overlapping REST windows
+            return False
+        if t == prev_ts and sym in self.latest_ticks:
+            # Refresh liveness timestamp when the latest 500ms index tick has not changed yet
+            self.latest_ticks[sym]['received_monotonic'] = time.monotonic()
+            self.latest_ticks[sym]['received_at'] = datetime.now(timezone.utc)
+            return True
+
+        self._last_tick_ts[sym] = t
         self._tick_counter += 1
 
         prev_p = self._last_tick_prices.get(sym)
@@ -521,18 +539,18 @@ class DeTradeObserver:
                     for spec in SUPPORTED_SPREAD_PAIRS.values():
                         if self._stop.is_set() or self.connected:
                             break
-                        await self.bootstrap_history(spec.detrade_symbol, seconds=15)
-                        await asyncio.sleep(0.6)
-                await asyncio.sleep(2.5)
+                        await self.bootstrap_history(spec.detrade_symbol, seconds=10, timeout_seconds=2.5)
+                        await asyncio.sleep(0.35)
+                await asyncio.sleep(1.5)
             except asyncio.CancelledError:
                 raise
             except Exception:
-                await asyncio.sleep(3.0)
+                await asyncio.sleep(2.5)
 
     async def notify_owner_token_alert(self, reason: str = 'expired') -> None:
-        """Send a rate-limited alert to the bot owner if the 7-day DeTrade token expires."""
+        """Send a rate-limited alert to the bot owner so Dual-Feed WS Sync stays active."""
         now = time.monotonic()
-        if self._last_expiry_alert_monotonic and (now - self._last_expiry_alert_monotonic) < 14400:
+        if self._last_expiry_alert_monotonic and (now - self._last_expiry_alert_monotonic) < 21600:
             return
         self._last_expiry_alert_monotonic = now
 
@@ -541,12 +559,13 @@ class DeTradeObserver:
 
         try:
             alert_text = (
-                "⚠️ *BCGAME AI BOT — DeTrade Token Notice*\n\n"
-                "The DeTrade 7-day WebSocket token is missing or has expired.\n"
-                "Public Composite Index & Binance live feeds remain active, "
-                "but live dynamic Spread updates require a fresh token.\n\n"
-                "👉 *To reconnect live Spread updates:*\n"
-                "Send `/set_token <token>` in this chat."
+                "⚠️ *BCGAME AI BOT — DeTrade Dual-Feed Sync Notice*\n\n"
+                "The 7-day DeTrade WebSocket token is missing or has expired.\n"
+                "The bot is currently running on fallback public REST + Binance WebSocket, "
+                "but *peak signal accuracy* (real-time 500ms DeTrade WS sync + live dynamic Spreads/Payouts) "
+                "requires an active DeTrade token.\n\n"
+                "👉 *To restore full Dual-Feed Sync:*\n"
+                "Open `bc.game/trading/spread` and send `/set_token <token>` in this chat."
             )
             url = f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage"
             async with httpx.AsyncClient(timeout=10.0) as client:
@@ -565,7 +584,8 @@ class DeTradeObserver:
                 force_refresh=self._force_credential_refresh
             )
             if credentials is None:
-                self.last_error = 'Public Composite Index + Binance feeds active (optional /set_token not set).'
+                self.last_error = 'DeTrade WS token not set (using public REST fallback + Binance WS).'
+                await self.notify_owner_token_alert('credentials_unavailable')
                 await asyncio.sleep(min(backoff, 5.0))
                 backoff = min(backoff * 1.7, settings.detrade_reconnect_max_seconds)
                 continue

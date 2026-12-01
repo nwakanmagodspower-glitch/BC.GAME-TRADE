@@ -60,13 +60,14 @@ async def preflight_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     engine = signal_intelligence_service.operational_status()
     compute_ms = engine['last_compute_duration_ms']
     compute_text = f'{compute_ms} ms' if compute_ms is not None else 'not scanned since startup'
+    dual_ws = 'FULL WS SYNC' if detrade_observer.connected else 'REST FALLBACK (/set_token recommended)'
 
     await update.effective_chat.send_message(
         '🎬 HIGH/LOW SPREAD PREFLIGHT\n\n'
         f'Verdict: {"READY TO SCAN" if recording_ready else "WAIT — NOT READY"}\n'
         f'Signals: {"ON" if signals_enabled else "OFF"} • Mode: {settings.signal_mode.upper()}\n'
         f'Binance {spec.binance_symbol}: {"FRESH" if binance_ready else "WARMING UP"} • age {market_age}\n'
-        f'DeTrade Index ({settings.game_market}): {"FRESH" if detrade_ready else "WARMING UP"}\n'
+        f'DeTrade Index ({settings.game_market}): {"FRESH" if detrade_ready else "WARMING UP"} ({dual_ws})\n'
         f'1m Context Candles: {"READY" if candles else "OPTIONAL"}\n'
         f'Last prediction compute: {compute_text}\n\n'
         'Instant entry is active for High/Low Spread (no round countdown waiting).'
