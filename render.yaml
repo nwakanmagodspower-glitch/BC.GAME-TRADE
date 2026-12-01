@@ -73,7 +73,7 @@ services:
       - key: SIGNAL_MIN_MARGIN
         value: "2"
       - key: SPREAD_MIN_MOVE_RATIO
-        value: "1.15"
+        value: "1.35"
       - key: SIGNAL_TRADE_FLOW_LOOKBACK_SECONDS
         value: "15"
       - key: SIGNAL_SCAN_COALESCE_MS

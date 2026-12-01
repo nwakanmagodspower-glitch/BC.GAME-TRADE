@@ -65,6 +65,8 @@ def test_spread_signal_displays_pair_timer_spread_target_and_payout(monkeypatch)
     text = signal_views.format_signal(signal)
     assert 'HIGH/LOW SPREAD — XRP/USD' in text
     assert '🟢 UP SIGNAL • SELECT 30s (+115%)' in text
+    assert '🕒 Entry Time:' in text
+    assert 'WAT (Enter within 3s' in text
     assert 'Spread to Beat: 0.00006' in text
     assert '≥ $0.96156' in text
     assert 'Select 30s and tap UP on BC.GAME (XRP/USD) now!' in text

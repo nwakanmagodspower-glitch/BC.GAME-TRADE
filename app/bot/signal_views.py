@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.core.config import get_settings
@@ -128,6 +130,19 @@ def format_signal(signal: Signal) -> str:
     if entry_price is not None and target_price is not None:
         price_line = f'🎯 Entry Ref: {format_price(entry_price, pair)} → Target: {cmp_op} {format_price(target_price, pair)}\n'
 
+    # Format exact Entry Time in configured local timezone (WAT / UTC+1) so traders can enter immediately & verify timestamps
+    display_tz = timezone(timedelta(hours=settings.display_timezone_offset_hours))
+    tz_label = settings.display_timezone_label or 'UTC'
+    raw_entry_dt = signal.entry_at or signal.created_at or datetime.now(timezone.utc)
+    if raw_entry_dt.tzinfo is None:
+        raw_entry_dt = raw_entry_dt.replace(tzinfo=timezone.utc)
+    local_entry = raw_entry_dt.astimezone(display_tz)
+    local_expiry = (raw_entry_dt + timedelta(seconds=int(delay_s) + 3)).astimezone(display_tz)
+    entry_time_line = (
+        f'🕒 Entry Time: {local_entry.strftime("%H:%M:%S")} {tz_label} '
+        f'(Enter within 3s • Exp ~{local_expiry.strftime("%H:%M:%S")})\n'
+    )
+
     action = (
         'Recorded for PAPER validation only.'
         if mode == 'PAPER'
@@ -137,7 +152,8 @@ def format_signal(signal: Signal) -> str:
     return (
         f'⚡ BCGAME HIGH/LOW SPREAD — {pair}\n\n'
         f'{icon} {signal.direction.value} SIGNAL • SELECT {delay_s}s (+{payout_val:.0f}%)\n\n'
-        f'⏱️ Timer: {delay_s}s  |  💰 Payout: +{payout_val:.0f}% ({total_mult:.2f}X)\n'
+        + entry_time_line
+        + f'⏱️ Timer: {delay_s}s  |  💰 Payout: +{payout_val:.0f}% ({total_mult:.2f}X)\n'
         f'📏 Spread to Beat: {spread_str}\n'
         + price_line
         + f'🔥 Strength: {disp_quality} • {conf_pct}% ({regime})\n\n'

@@ -62,10 +62,12 @@ class Settings(BaseSettings):
     detrade_reconnect_max_seconds: float = 30.0
     detrade_max_frame_bytes: int = 1_000_000
 
-    # High Low Spread Breakout & Cross-Exchange Lead-Lag thresholds
+    # High Low Spread Anti-Chase Order-Book & Exhaustion Reversal thresholds
     signal_min_score: int = 4
     signal_min_margin: int = 2
-    spread_min_move_ratio: float = 1.15
+    spread_min_move_ratio: float = 1.35
+    display_timezone_offset_hours: int = 1
+    display_timezone_label: str = 'WAT'
     signal_trade_flow_lookback_seconds: int = 15
     signal_settlement_window_seconds: int = 5
     signal_scan_coalesce_ms: int = 250

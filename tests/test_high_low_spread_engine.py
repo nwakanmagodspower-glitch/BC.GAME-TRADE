@@ -368,3 +368,42 @@ def test_book_history_eliminates_doge_bid_ask_bounce_noise():
     assert feats.delta_2s_bps == 0.0
     assert feats.delta_5s_bps == 0.0
     assert feats.range_10s_bps == 0.0
+
+
+def test_anti_chase_blocks_buying_already_overextended_30s_pump_and_fades_on_obi_flip():
+    # 1. Overextended +5.0 bps 30s pump with bullish OBI -> Anti-Chase blocks buying the top!
+    chasing = SpreadFeatures(
+        game_market='BTC/USD',
+        binance_symbol='BTCUSDT',
+        entry_price=60000.0,
+        binance_mid=60000.0,
+        binance_microprice=60000.0,
+        detrade_price=60000.0,
+        relative_lead_bps=0.20,
+        obi_l5=0.25,
+        tfi_5s=0.30,
+        delta_2s_bps=0.20,
+        delta_5s_bps=1.0,
+        delta_15s_bps=3.8,
+        delta_30s_bps=5.5,       # already way overextended!
+        fractal_efficiency=0.60,
+        ema_trend='BULLISH',
+        realized_15s_move=14.0,
+        realized_30s_move=22.0,
+        realized_60s_move=30.0,
+        crowd_up_ratio=0.60,
+        tfi_2s=0.25,
+        range_30s_bps=5.5,
+    )
+    dec_chase = evaluate_spread_signal(chasing)
+    assert dec_chase.direction == SignalDirection.NO_TRADE
+
+    # 2. Same overextended +5.5 bps pump, NOW OBI flips negative (-0.22) -> Exhaustion Reversal DOWN!
+    fading = SpreadFeatures(
+        **{**chasing.to_dict(), 'obi_l5': -0.22, 'tfi_2s': -0.30, 'delta_2s_bps': -0.35}
+    )
+    dec_fade = evaluate_spread_signal(fading)
+    assert dec_fade.direction == SignalDirection.DOWN
+    assert dec_fade.regime_label == 'Exhaustion Reversal'
+    assert dec_fade.selected_option is not None
+    assert dec_fade.selected_option.delay_seconds == 30
