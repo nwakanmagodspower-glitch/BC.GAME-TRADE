@@ -235,3 +235,136 @@ async def test_legacy_reply_keyboard_buttons_auto_upgrade_user_menu(monkeypatch)
     )
     await handlers.pair_select_callback(SimpleNamespace(callback_query=query), SimpleNamespace(bot=None))
     query.answer.assert_called_once()
+
+
+def test_ev_loop_never_drops_valid_30s_option_when_15s_fails_spread_clearance():
+    from app.integrations.detrade_spread import SpreadContractOption
+
+    # 15s fails spread clearance (1.10 < 1.15) with higher payout/horizon_mult; 30s clears cleanly (1.60 >= 1.15)
+    opts = [
+        SpreadContractOption('XRP/USD', 15, 0.00010, 140.0, 140.0),
+        SpreadContractOption('XRP/USD', 30, 0.00010, 110.0, 110.0),
+    ]
+    feats = SpreadFeatures(
+        game_market='XRP/USD',
+        binance_symbol='XRPUSDT',
+        entry_price=0.95,
+        binance_mid=0.95,
+        binance_microprice=0.95,
+        detrade_price=0.95,
+        relative_lead_bps=1.2,
+        obi_l5=0.35,
+        tfi_5s=0.45,
+        delta_2s_bps=0.8,
+        delta_5s_bps=1.6,
+        delta_15s_bps=2.5,
+        delta_30s_bps=3.0,
+        fractal_efficiency=0.70,
+        ema_trend='BULLISH',
+        realized_15s_move=0.00011,  # 1.10x -> rejected
+        realized_30s_move=0.00016,  # 1.60x -> valid!
+        realized_60s_move=0.00020,
+        crowd_up_ratio=0.55,
+        tfi_2s=0.45,
+    )
+    dec = evaluate_spread_signal(feats, options=opts)
+    assert dec.direction == SignalDirection.UP
+    assert dec.selected_option is not None
+    assert dec.selected_option.delay_seconds == 30
+
+
+def test_single_venue_returns_and_telescoping_lead_lag_have_zero_phantom_bias():
+    from datetime import timedelta
+    from app.integrations.market_data.base import BookTicker, MarketTick
+    from app.integrations.market_data.five_second_bar import FiveSecondBarAggregator
+    from app.signals.spread_engine import build_spread_features
+
+    now = datetime.now(timezone.utc)
+    # 1. Completely flat market with constant +3 bps Binance USDT vs DeTrade USD basis
+    bn_p = 60018.0
+    dt_p = 60000.0
+    bn_agg = FiveSecondBarAggregator()
+    dt_agg = FiveSecondBarAggregator()
+    bn_ticks = []
+    dt_ticks = []
+    for sec in range(60, 0, -1):
+        t = now - timedelta(seconds=sec)
+        bn_agg.add_trade(bn_p, 1.0, False, t.timestamp())
+        dt_agg.add_synthetic_tick(dt_p, int(t.timestamp() * 1000))
+        dt_ticks.append(MarketTick('BTCUSDT', dt_p, 1.0, t, 'DETRADE_INDEX', None))
+        if sec <= 15:
+            bn_ticks.append(MarketTick('BTCUSDT', bn_p, 1.0, t, 'BINANCE_SPOT', False))
+
+    flat_feats = build_spread_features(
+        'BTC/USD',
+        detrade_book=BookTicker('BTC-USD', dt_p, 10.0, dt_p, 10.0, now, 'DETRADE_INDEX'),
+        detrade_ticks=dt_ticks,
+        detrade_bars=dt_agg.get_bars_with_forming(),
+        binance_book=BookTicker('BTCUSDT', bn_p, 10.0, bn_p, 10.0, now, 'BINANCE_SPOT'),
+        binance_depth=None,
+        binance_ticks=bn_ticks,
+        binance_bars=bn_agg.get_bars_with_forming(),
+        now=now,
+    )
+    assert flat_feats.delta_15s_bps == 0.0
+    assert flat_feats.delta_30s_bps == 0.0
+    assert flat_feats.relative_lead_bps == 0.0
+
+    # 2. Synchronized +3 bps jump followed by 1.5s older DeTrade tick must yield 0.0 bps lead (not -2.0 bps!)
+    dt_ts = now - timedelta(seconds=1.5)
+    bn_sync_ticks = [
+        MarketTick('BTCUSDT', 60000.0, 1.0, now - timedelta(seconds=5.0), 'BINANCE_SPOT', False),
+        MarketTick('BTCUSDT', 60012.0, 1.0, now - timedelta(seconds=3.0), 'BINANCE_SPOT', False),
+        MarketTick('BTCUSDT', 60018.0, 1.0, dt_ts, 'BINANCE_SPOT', False),
+        MarketTick('BTCUSDT', 60018.0, 1.0, now, 'BINANCE_SPOT', False),
+    ]
+    dt_sync_ticks = [
+        MarketTick('BTCUSDT', 60000.0, 1.0, now - timedelta(seconds=5.0), 'DETRADE_INDEX', None),
+        MarketTick('BTCUSDT', 60000.0, 1.0, now - timedelta(seconds=4.5), 'DETRADE_INDEX', None),
+        MarketTick('BTCUSDT', 60018.0, 1.0, dt_ts, 'DETRADE_INDEX', None),
+    ]
+    sync_feats = build_spread_features(
+        'BTC/USD',
+        detrade_book=BookTicker('BTC-USD', 60018.0, 10.0, 60018.0, 10.0, dt_ts, 'DETRADE_INDEX'),
+        detrade_ticks=dt_sync_ticks,
+        detrade_bars=[],
+        binance_book=BookTicker('BTCUSDT', 60018.0, 10.0, 60018.0, 10.0, now, 'BINANCE_SPOT'),
+        binance_depth=None,
+        binance_ticks=bn_sync_ticks,
+        binance_bars=[],
+        now=now,
+    )
+    assert sync_feats.relative_lead_bps == 0.0
+
+
+def test_book_history_eliminates_doge_bid_ask_bounce_noise():
+    from datetime import timedelta
+    from app.integrations.market_data.base import BookTicker, MarketTick
+    from app.signals.spread_engine import build_spread_features
+
+    now = datetime.now(timezone.utc)
+    # Book is completely stationary at bid=0.05879, ask=0.05880 (1.7 bps spread), while trades bounce bid/ask
+    books = [
+        BookTicker('DOGEUSDT', 0.05879, 50000.0, 0.05880, 50000.0, now - timedelta(seconds=s), 'BINANCE_SPOT')
+        for s in (10, 5, 2, 0)
+    ]
+    bouncing_ticks = [
+        MarketTick('DOGEUSDT', 0.05879, 1000.0, now - timedelta(seconds=2), 'BINANCE_SPOT', True),
+        MarketTick('DOGEUSDT', 0.05880, 1000.0, now - timedelta(seconds=1), 'BINANCE_SPOT', False),
+        MarketTick('DOGEUSDT', 0.05879, 1000.0, now, 'BINANCE_SPOT', True),
+    ]
+    feats = build_spread_features(
+        'DOGE/USD',
+        detrade_book=BookTicker('DOGE-USD', 0.058795, 10.0, 0.058795, 10.0, now, 'DETRADE_INDEX'),
+        detrade_ticks=[],
+        detrade_bars=[],
+        binance_book=books[-1],
+        binance_depth=None,
+        binance_ticks=bouncing_ticks,
+        binance_bars=[],
+        binance_books=books,
+        now=now,
+    )
+    assert feats.delta_2s_bps == 0.0
+    assert feats.delta_5s_bps == 0.0
+    assert feats.range_10s_bps == 0.0

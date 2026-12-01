@@ -393,10 +393,12 @@ class MicrostructureDataCache:
     ) -> MicrostructureSnapshot:
         sym = symbol.upper()
         now = reference_time or datetime.now(timezone.utc)
+        skew = timedelta(seconds=settings.market_data_future_skew_seconds)
+        future_limit = now + skew
         async with self._lock:
-            books = [b for b in self._book_tickers.get(sym, ()) if b.event_time <= now]
-            depths = [d for d in self._depth_snapshots.get(sym, ()) if d.event_time <= now]
-            trades = [t for t in self._trades.get(sym, ()) if t.event_time <= now]
+            books = [b for b in self._book_tickers.get(sym, ()) if b.event_time <= future_limit]
+            depths = [d for d in self._depth_snapshots.get(sym, ()) if d.event_time <= future_limit]
+            trades = [t for t in self._trades.get(sym, ()) if t.event_time <= future_limit]
             agg = self._bar_aggregators[sym]
             bars_5s = tuple(agg.get_bars_with_forming(limit=60))
             last_5s = bars_5s[-1] if bars_5s else agg.get_last_closed_bar()
@@ -405,14 +407,14 @@ class MicrostructureDataCache:
         latest_book = books[-1] if books else None
         latest_depth = depths[-1] if depths else None
 
-        book_age = (now - latest_book.event_time).total_seconds() if latest_book else None
-        depth_age = (now - latest_depth.event_time).total_seconds() if latest_depth else None
+        book_age = max(0.0, (now - latest_book.event_time).total_seconds()) if latest_book else None
+        depth_age = max(0.0, (now - latest_depth.event_time).total_seconds()) if latest_depth else None
 
         fresh = (
             latest_book is not None
             and book_age is not None
-            and 0.0 <= book_age <= max_book_age_seconds
-            and (latest_depth is None or (depth_age is not None and 0.0 <= depth_age <= max_depth_age_seconds))
+            and book_age <= max_book_age_seconds
+            and (latest_depth is None or (depth_age is not None and depth_age <= max_depth_age_seconds))
         )
 
         cutoff = now - timedelta(seconds=trade_lookback_seconds)
@@ -452,9 +454,10 @@ class MicrostructureDataCache:
         sym = symbol.upper()
         now = reference_time or datetime.now(timezone.utc)
         cutoff = now - timedelta(seconds=lookback_seconds)
+        future_limit = now + timedelta(seconds=settings.market_data_future_skew_seconds)
         async with self._lock:
             books = list(self._book_tickers.get(sym, ()))
-        return [b for b in books if cutoff <= b.event_time <= now]
+        return [b for b in books if cutoff <= b.event_time <= future_limit]
 
     async def get_depth_history(
         self, symbol: str, lookback_seconds: float = 10.0, reference_time: datetime | None = None

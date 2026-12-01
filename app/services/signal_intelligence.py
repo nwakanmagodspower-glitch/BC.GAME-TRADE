@@ -139,13 +139,14 @@ class SignalIntelligenceService:
         detrade_ms = detrade_observer.get_index_snapshot(game_market, max_age_seconds=max(6.0, max_age))
         # Ensure sub-second DeTrade Composite Index alignment on user scan even when WS is in REST fallback
         if not detrade_observer.connected:
-            dt_age = (
-                (now_dt - detrade_ms.book_ticker.event_time).total_seconds()
-                if (detrade_ms and detrade_ms.book_ticker)
+            spec = get_pair_spec(game_market)
+            tick_meta = detrade_observer.latest_ticks.get(spec.detrade_symbol)
+            local_age = (
+                time.monotonic() - float(tick_meta.get('received_monotonic', 0.0))
+                if tick_meta
                 else 999.0
             )
-            if dt_age > 1.2:
-                spec = get_pair_spec(game_market)
+            if detrade_ms is None or local_age > 1.2:
                 await detrade_observer.bootstrap_history(spec.detrade_symbol, seconds=10, timeout_seconds=0.9)
                 now_dt = datetime.now(timezone.utc)
                 detrade_ms = detrade_observer.get_index_snapshot(game_market, max_age_seconds=max(6.0, max_age))
@@ -153,8 +154,13 @@ class SignalIntelligenceService:
             binance_symbol,
             max_book_age_seconds=max_age,
             max_depth_age_seconds=max_age + 2.0,
-            trade_lookback_seconds=max(15.0, float(settings.signal_trade_flow_lookback_seconds)),
-            reference_time=now_dt,
+            trade_lookback_seconds=max(35.0, float(settings.signal_trade_flow_lookback_seconds)),
+            reference_time=None,
+        )
+        binance_books = await market_data_service.microstructure_cache.get_book_history(
+            binance_symbol,
+            lookback_seconds=35.0,
+            reference_time=None,
         )
         binance_spot_snap = await market_data_service.cache.get_snapshot(
             binance_symbol,
@@ -236,8 +242,9 @@ class SignalIntelligenceService:
                 binance_depth=binance_ms.depth if binance_ms else None,
                 binance_ticks=bn_ticks,
                 binance_bars=bn_bars,
+                binance_books=binance_books,
                 binance_candles=candles,
-                now=now_dt,
+                now=datetime.now(timezone.utc),
             )
         except Exception as exc:
             return IntelligenceResult(

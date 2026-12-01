@@ -51,7 +51,7 @@ class FiveSecondBar:
 
     @property
     def is_flat(self) -> bool:
-        return abs(self.return_usd) < 0.01
+        return abs(self.return_bps) < 0.15
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -329,10 +329,10 @@ class FiveSecondBarAggregator:
         return {
             'closed_bars_count': len(self._closed_bars),
             'last_closed_bar': last.to_dict() if last else None,
-            'ema_fast_9': round(ema9, 2) if ema9 else None,
-            'ema_slow_21': round(ema21, 2) if ema21 else None,
-            'rsi_14': round(rsi14, 2) if rsi14 else None,
-            'momentum_3bar_usd': round(mom3, 2) if mom3 else None,
-            'avg_range_6bar_usd': round(avg_rng, 2) if avg_rng else None,
+            'ema_fast_9': round(ema9, 6) if ema9 is not None else None,
+            'ema_slow_21': round(ema21, 6) if ema21 is not None else None,
+            'rsi_14': round(rsi14, 2) if rsi14 is not None else None,
+            'momentum_3bar_usd': round(mom3, 6) if mom3 is not None else None,
+            'avg_range_6bar_usd': round(avg_rng, 6) if avg_rng is not None else None,
             'trend_5s': trend,
         }
