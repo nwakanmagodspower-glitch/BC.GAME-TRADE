@@ -79,6 +79,7 @@ def format_signal(signal: Signal) -> str:
     data = signal.features_snapshot or {}
     decision = data.get('_decision') or {}
     spread_meta = data.get('_spread') or {}
+    engine_meta = data.get('_engine') or {}
 
     pair = normalize_game_market(
         signal.market or spread_meta.get('game_market'),
@@ -95,6 +96,16 @@ def format_signal(signal: Signal) -> str:
     quality = str(decision.get('quality') or '')
 
     if signal.direction == SignalDirection.NO_TRADE or signal.status == SignalStatus.NO_TRADE:
+        hot_pairs = [str(p) for p in (engine_meta.get('hot_pairs') or []) if p]
+        if hot_pairs:
+            hot_tip = f'🔥 Active Setup Now: {", ".join(hot_pairs)} — tap 🪙 Switch Pair!'
+        elif 'hot_pairs' in engine_meta:
+            hot_tip = '💡 Tip: All 4 pairs are quiet right now — tap ⚡ Scan Again in ~10s'
+        elif quality == 'SPREAD_TOO_WIDE' or 'spread' in reason_str.lower():
+            hot_tip = '💡 Tip: You can also tap 🪙 Switch Pair to check XRP/USD or SOL/USD'
+        else:
+            hot_tip = '💡 Tip: Tap ⚡ Scan Again shortly or switch coins via 🪙 Switch Pair'
+
         if quality == 'SPREAD_TOO_WIDE' or 'spread' in reason_str.lower():
             return (
                 f'⚡ BCGAME HIGH/LOW SPREAD — {pair}\n\n'
@@ -102,7 +113,7 @@ def format_signal(signal: Signal) -> str:
                 f'📏 Live Spread ({delay_s}s): {spread_str}\n'
                 '📊 Market Speed: Current movement is too small to clear the spread safely\n'
                 '🎯 Action: 🛡️ Skip & tap Scan again in ~10s\n'
-                '💡 Tip: You can also tap 🪙 Switch Pair to check XRP/USD or SOL/USD'
+                + hot_tip
                 + paper
             )
 
@@ -111,14 +122,14 @@ def format_signal(signal: Signal) -> str:
             '⏸️ NO TRADE — Balanced Order Flow\n\n'
             '🛡️ AI Capital Protection: Waiting for clean breakout momentum\n'
             '🎯 Action: 🛡️ Skip & tap Scan again in ~10s\n'
-            '💡 Tip: Tap ⚡ Scan Again shortly or switch coins via 🪙 Switch Pair'
+            + hot_tip
             + paper
         )
 
     icon = '🟢' if signal.direction == SignalDirection.UP else '🔴'
     disp_quality = 'STRONG' if quality == 'STRONG' else 'CONFIRMED'
     conf_pct = int(decision.get('confidence_pct') or signal.confidence or (92 if disp_quality == 'STRONG' else 86))
-    regime = str(decision.get('regime_label') or 'Order-Flow Breakout')
+    regime = str(decision.get('regime_label') or 'Order-Book Launch')
     payout_val = float(payout_pct or 110.0)
     total_mult = 1.0 + (payout_val / 100.0)
 
@@ -130,17 +141,31 @@ def format_signal(signal: Signal) -> str:
     if entry_price is not None and target_price is not None:
         price_line = f'🎯 Entry Ref: {format_price(entry_price, pair)} → Target: {cmp_op} {format_price(target_price, pair)}\n'
 
-    # Format exact Entry Time in configured local timezone (WAT / UTC+1) so traders can enter immediately & verify timestamps
+    # Dynamic Entry Time Window in configured local timezone (WAT / UTC+1):
+    # - 15s fast bursts -> 2s window
+    # - 30s Order-Book Launches -> 4s window
+    # - 30s/60s Exhaustion Reversals / Support Bounces -> 5s window
     display_tz = timezone(timedelta(hours=settings.display_timezone_offset_hours))
     tz_label = settings.display_timezone_label or 'UTC'
     raw_entry_dt = signal.entry_at or signal.created_at or datetime.now(timezone.utc)
     if raw_entry_dt.tzinfo is None:
         raw_entry_dt = raw_entry_dt.replace(tzinfo=timezone.utc)
+
+    raw_win = decision.get('entry_window_seconds') or engine_meta.get('entry_window_seconds')
+    if raw_win is not None:
+        entry_win_s = max(2, min(10, int(raw_win)))
+    elif signal.entry_window_start and signal.entry_window_end:
+        delta_win = int(round((signal.entry_window_end - signal.entry_window_start).total_seconds()))
+        entry_win_s = max(2, min(10, delta_win))
+    else:
+        entry_win_s = 2 if int(delay_s) <= 15 else (5 if 'reversal' in regime.lower() or 'bounce' in regime.lower() else 4)
+
     local_entry = raw_entry_dt.astimezone(display_tz)
-    local_expiry = (raw_entry_dt + timedelta(seconds=int(delay_s) + 3)).astimezone(display_tz)
+    local_deadline = (raw_entry_dt + timedelta(seconds=entry_win_s)).astimezone(display_tz)
+    local_expiry = (raw_entry_dt + timedelta(seconds=int(delay_s) + min(3, entry_win_s))).astimezone(display_tz)
     entry_time_line = (
-        f'🕒 Entry Time: {local_entry.strftime("%H:%M:%S")} {tz_label} '
-        f'(Enter within 3s • Exp ~{local_expiry.strftime("%H:%M:%S")})\n'
+        f'🕒 Entry Time: {local_entry.strftime("%H:%M:%S")} → {local_deadline.strftime("%H:%M:%S")} {tz_label} '
+        f'(Enter within {entry_win_s}s • Exp ~{local_expiry.strftime("%H:%M:%S")})\n'
     )
 
     action = (

@@ -66,11 +66,69 @@ def test_spread_signal_displays_pair_timer_spread_target_and_payout(monkeypatch)
     assert 'HIGH/LOW SPREAD — XRP/USD' in text
     assert '🟢 UP SIGNAL • SELECT 30s (+115%)' in text
     assert '🕒 Entry Time:' in text
-    assert 'WAT (Enter within 3s' in text
+    assert 'WAT (Enter within 4s' in text
     assert 'Spread to Beat: 0.00006' in text
     assert '≥ $0.96156' in text
     assert 'Select 30s and tap UP on BC.GAME (XRP/USD) now!' in text
     assert 'Up/Down' not in text
+
+
+def test_dynamic_entry_window_and_hot_pairs_hint(monkeypatch):
+    monkeypatch.setattr(signal_views.settings, 'signal_mode', 'LIVE')
+    now = datetime(2026, 12, 1, 21, 0, 0, tzinfo=timezone.utc)
+
+    # 1. 15s fast launch -> 2s dynamic entry window
+    sig_15 = Signal(
+        direction=SignalDirection.UP,
+        status=SignalStatus.ACTIVE,
+        strategy_version='SPREAD_BREAKOUT_V1',
+        market='XRP/USD',
+        product='BC_HIGH_LOW_SPREAD',
+        delay_seconds=15,
+        spread_value=0.00004,
+        payout_pct=110.0,
+        reference_entry_price=0.9600,
+        target_price=0.96004,
+        entry_at=now,
+        features_snapshot={'_decision': {'entry_window_seconds': 2, 'regime_label': 'Order-Book Launch'}},
+    )
+    txt_15 = signal_views.format_signal(sig_15)
+    assert '22:00:00 → 22:00:02 WAT (Enter within 2s' in txt_15
+
+    # 2. 30s Exhaustion Reversal -> 5s dynamic entry window
+    sig_rev = Signal(
+        direction=SignalDirection.DOWN,
+        status=SignalStatus.ACTIVE,
+        strategy_version='SPREAD_BREAKOUT_V1',
+        market='BTC/USD',
+        product='BC_HIGH_LOW_SPREAD',
+        delay_seconds=30,
+        spread_value=5.5,
+        payout_pct=115.0,
+        reference_entry_price=60000.0,
+        target_price=59994.5,
+        entry_at=now,
+        features_snapshot={'_decision': {'entry_window_seconds': 5, 'regime_label': 'Exhaustion Reversal'}},
+    )
+    txt_rev = signal_views.format_signal(sig_rev)
+    assert '22:00:00 → 22:00:05 WAT (Enter within 5s' in txt_rev
+
+    # 3. NO TRADE card surfaces active sibling hot pairs
+    sig_nt = Signal(
+        direction=SignalDirection.NO_TRADE,
+        status=SignalStatus.NO_TRADE,
+        strategy_version='SPREAD_BREAKOUT_V1',
+        market='BTC/USD',
+        product='BC_HIGH_LOW_SPREAD',
+        delay_seconds=30,
+        spread_value=5.5,
+        features_snapshot={
+            '_decision': {'quality': 'HOLD / CHOP DETECTED'},
+            '_engine': {'hot_pairs': ['XRP/USD', 'SOL/USD']},
+        },
+    )
+    txt_nt = signal_views.format_signal(sig_nt)
+    assert '🔥 Active Setup Now: XRP/USD, SOL/USD — tap 🪙 Switch Pair!' in txt_nt
 
 
 def test_no_trade_spread_protection_message():

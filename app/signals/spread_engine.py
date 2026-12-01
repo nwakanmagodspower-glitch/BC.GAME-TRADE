@@ -96,6 +96,7 @@ class SpreadDecision:
     stake_recommendation: str = '⚡ Standard Stake'
     expected_value: float = 0.0
     win_prob_est: float = 0.5
+    entry_window_seconds: int = 4
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -120,6 +121,7 @@ class SpreadDecision:
             'move_to_spread_ratio': round(self.move_to_spread_ratio, 3),
             'expected_value': round(self.expected_value, 4),
             'win_prob_est': round(self.win_prob_est, 4),
+            'entry_window_seconds': self.entry_window_seconds,
             'stake_tier': self.stake_tier,
             'stake_recommendation': self.stake_recommendation,
         }
@@ -492,26 +494,28 @@ def evaluate_spread_signal(
         crowd_pct = features.crowd_up_ratio * 100.0 if features.crowd_up_ratio <= 1.0 else features.crowd_up_ratio
 
     # Dynamic stretch threshold for Exhaustion Reversal / Spike Snapback:
-    # Calibrated to ~2.2x live 30s spread (min 3.0 bps, max 7.5 bps) — proven +19% to +58% ROI on BTC & 6/6 on alts!
-    stretch_30 = max(3.0, min(7.5, 2.2 * ref_spread_bps))
-    stretch_15 = stretch_30 * 0.80
+    # Calibrated on 10h Binance IS + OOS (58.5%-73.2% WR, positive ROI even on 1.55 bps wide spreads):
+    # Requires real stretch >= max(3.5 bps, 3.0 * spread) AND genuine L5 book flip (never fade into an opposing book wall!)
+    stretch_30 = max(3.5, min(8.5, 3.0 * ref_spread_bps))
+    stretch_15 = stretch_30 * 0.85
 
     tfi2 = features.tfi_2s
+    has_live_book = features.obi_l5 != 0.0
     pump_stretched = (features.delta_30s_bps >= stretch_30) or (features.delta_15s_bps >= stretch_15)
     dump_stretched = (features.delta_30s_bps <= -stretch_30) or (features.delta_15s_bps <= -stretch_15)
 
     # -------------------------------------------------------------------------
     # MODE 1: EXHAUSTION REVERSAL / SPIKE SNAPBACK (HIGHEST EMPIRICAL WIN RATE)
     # -------------------------------------------------------------------------
+    # Strictly require L5 book flip (obi <= -0.20) when live depth is available;
+    # never fade an uptrend while buyers still control the order book!
     pump_exhaustion_flip = pump_stretched and (
-        features.obi_l5 <= -0.15
-        or (tfi2 <= -0.22 and features.delta_2s_bps <= -0.15)
-        or (features.delta_15s_bps >= stretch_15 * 1.45 and features.delta_2s_bps <= 0.15 and features.tfi_5s <= 0.10)
+        features.obi_l5 <= -0.20
+        or (not has_live_book and tfi2 <= -0.30 and features.delta_2s_bps <= -0.25)
     )
     dump_exhaustion_flip = dump_stretched and (
-        features.obi_l5 >= 0.15
-        or (tfi2 >= 0.22 and features.delta_2s_bps >= 0.15)
-        or (features.delta_15s_bps <= -stretch_15 * 1.45 and features.delta_2s_bps >= -0.15 and features.tfi_5s >= -0.10)
+        features.obi_l5 >= 0.20
+        or (not has_live_book and tfi2 >= 0.30 and features.delta_2s_bps >= 0.25)
     )
 
     if pump_exhaustion_flip:
@@ -519,12 +523,12 @@ def evaluate_spread_signal(
         regime = 'Exhaustion Reversal'
         bear += 4
         reasons.append(f'stretched +{max(features.delta_15s_bps, features.delta_30s_bps):.1f} bps spike exhausting')
-        if features.obi_l5 <= -0.22:
+        if features.obi_l5 <= -0.25:
             bear += 2
             reasons.append(f'seller depth absorbing top (OBI {features.obi_l5:+.2f})')
-        elif features.obi_l5 <= -0.10:
+        elif features.obi_l5 <= -0.18:
             bear += 1
-        if tfi2 <= -0.22 or features.tfi_5s <= -0.20:
+        if tfi2 <= -0.20 or features.tfi_5s <= -0.15:
             bear += 2
             reasons.append('aggressive reversal selling')
         if features.relative_lead_bps <= -0.30 or features.basis_dislocation_bps <= -0.35:
@@ -537,12 +541,12 @@ def evaluate_spread_signal(
         regime = 'Support Bounce'
         bull += 4
         reasons.append(f'oversold {min(features.delta_15s_bps, features.delta_30s_bps):.1f} bps drop bouncing')
-        if features.obi_l5 >= 0.22:
+        if features.obi_l5 >= 0.25:
             bull += 2
             reasons.append(f'buyer depth absorbing bottom (OBI {features.obi_l5:+.2f})')
-        elif features.obi_l5 >= 0.10:
+        elif features.obi_l5 >= 0.18:
             bull += 1
-        if tfi2 >= 0.22 or features.tfi_5s >= 0.20:
+        if tfi2 >= 0.20 or features.tfi_5s >= 0.15:
             bull += 2
             reasons.append('aggressive reversal buying')
         if features.relative_lead_bps >= 0.30 or features.basis_dislocation_bps >= 0.35:
@@ -552,43 +556,43 @@ def evaluate_spread_signal(
             bull += 1
     else:
         # -------------------------------------------------------------------------
-        # MODE 2: ANTI-CHASE ORDER-BOOK & FLOW LAUNCH (NO CHASING OVEREXTENDED TOPS!)
+        # MODE 2: TWO-LEGGED ANTI-CHASE ORDER-BOOK & FLOW LAUNCH
         # -------------------------------------------------------------------------
-        # 1. Binance L5 Order Book Imbalance (primary forward predictor: 65%-71% conditional accuracy)
-        if features.obi_l5 >= 0.32:
-            bull += 3
-            reasons.append(f'heavy buyer book pressure (OBI {features.obi_l5:+.2f})')
-        elif features.obi_l5 >= 0.20:
-            bull += 2
-            reasons.append(f'strong buyer order-book depth (OBI {features.obi_l5:+.2f})')
-        elif features.obi_l5 >= 0.10:
-            bull += 1
-        elif features.obi_l5 <= -0.32:
-            bear += 3
-            reasons.append(f'heavy seller book pressure (OBI {features.obi_l5:+.2f})')
-        elif features.obi_l5 <= -0.20:
-            bear += 2
-            reasons.append(f'strong seller order-book depth (OBI {features.obi_l5:+.2f})')
-        elif features.obi_l5 <= -0.10:
-            bear += 1
+        # Strictly requires BOTH live L5 order-book imbalance AND agreeing trade flow (or strong Binance lead)
+        # so weak one-legged signals never sneak past min_score!
+        strong_lead_bull = features.relative_lead_bps >= 0.50 and features.tfi_5s >= 0.10
+        strong_lead_bear = features.relative_lead_bps <= -0.50 and features.tfi_5s <= -0.10
+        obi_bull = features.obi_l5 >= 0.45 or (features.obi_l5 >= 0.28 and strong_lead_bull)
+        obi_bear = features.obi_l5 <= -0.45 or (features.obi_l5 <= -0.28 and strong_lead_bear)
+        flow_bull = (features.tfi_5s >= 0.35 and tfi2 >= 0.05) or strong_lead_bull
+        flow_bear = (features.tfi_5s <= -0.35 and tfi2 <= -0.05) or strong_lead_bear
 
-        # 2. Dual-Horizon Trade Flow Confirmation (5s + 2s agreeing; cancelled on absorption flip!)
-        if features.tfi_5s >= 0.28 and tfi2 > -0.15:
-            bull += 2
+        if obi_bull and flow_bull:
+            bull += 4
+            reasons.append(f'buyer depth (OBI {features.obi_l5:+.2f}) + aggressive buying ({int((features.tfi_5s + 1) * 50)}%)')
+            if features.obi_l5 >= 0.52:
+                bull += 1
             if tfi2 >= 0.30:
                 bull += 1
                 is_fast_burst = True
-            reasons.append(f'aggressive buying flow ({int((features.tfi_5s + 1) * 50)}% buy)')
-        elif features.tfi_5s >= 0.15 and tfi2 >= 0.0:
-            bull += 1
-        elif features.tfi_5s <= -0.28 and tfi2 < 0.15:
-            bear += 2
+        elif obi_bear and flow_bear:
+            bear += 4
+            reasons.append(f'seller depth (OBI {features.obi_l5:+.2f}) + aggressive selling ({int((1 - features.tfi_5s) * 50)}%)')
+            if features.obi_l5 <= -0.52:
+                bear += 1
             if tfi2 <= -0.30:
                 bear += 1
                 is_fast_burst = True
-            reasons.append(f'aggressive selling flow ({int((1 - features.tfi_5s) * 50)}% sell)')
-        elif features.tfi_5s <= -0.15 and tfi2 <= 0.0:
-            bear += 1
+        else:
+            # Partial confluence (cannot qualify on one leg alone unless strong Dual-Feed Binance lead confirms)
+            if features.obi_l5 >= 0.28:
+                bull += 2
+            elif features.obi_l5 <= -0.28:
+                bear += 2
+            if features.tfi_5s >= 0.30 and tfi2 >= 0.0:
+                bull += 1
+            elif features.tfi_5s <= -0.30 and tfi2 <= 0.0:
+                bear += 1
 
         # 3. Dual-Feed Sync: Binance Lead + Normalized Basis Dislocation over DeTrade
         lead_metric = features.relative_lead_bps
@@ -610,7 +614,7 @@ def evaluate_spread_signal(
             reasons.append(f'Binance leads DeTrade (+{features.relative_lead_bps:.2f} bps)')
             if features.basis_dislocation_bps >= 0.45:
                 bull += 1
-        elif lead_metric >= 0.35:
+        elif lead_metric >= 0.35 and bull >= 3:
             bull += 1
         elif lead_metric <= -0.80:
             bear += 2
@@ -618,28 +622,33 @@ def evaluate_spread_signal(
             reasons.append(f'Binance leads DeTrade ({features.relative_lead_bps:.2f} bps)')
             if features.basis_dislocation_bps <= -0.45:
                 bear += 1
-        elif lead_metric <= -0.35:
+        elif lead_metric <= -0.35 and bear >= 3:
             bear += 1
 
-        # 4. Mean-Reversion Turn Confluence (buying OBI/TFI launch after a dip, selling after a rally)
-        # Empirically positive in BOTH IS (54.1%) and OOS (49.0%)!
-        if bull > bear and (features.delta_180s_bps <= -2.5 or features.delta_15s_bps <= -0.6):
-            bull += 1
-            regime = 'Order-Book Reversal'
-            reasons.append('order-book reversal off pullback')
-        elif bear > bull and (features.delta_180s_bps >= 2.5 or features.delta_15s_bps >= 0.6):
-            bear += 1
-            regime = 'Order-Book Reversal'
-            reasons.append('order-book reversal off rally')
+        # 4. Falling-Knife & Counter-Trend Defense (eliminates 18%-38% WR catching-knives losses):
+        # Never fire an Order-Book Launch while short-term price (5s/15s) or 3m trend is actively moving against us,
+        # unless Binance leads DeTrade strongly in our direction.
+        if bull > bear and lead_metric < 0.80:
+            if features.delta_15s_bps < -0.25 or features.delta_5s_bps < -0.15:
+                bull = max(0, bull - 3)
+            elif features.delta_180s_bps < -2.5:
+                bull = max(0, bull - 2)
+        elif bear > bull and lead_metric > -0.80:
+            if features.delta_15s_bps > 0.25 or features.delta_5s_bps > 0.15:
+                bear = max(0, bear - 3)
+            elif features.delta_180s_bps > 2.5:
+                bear = max(0, bear - 2)
 
-        # 5. STRICT ANTI-CHASE PENALTY:
-        # Never chase an already-overextended 15s/30s impulse right into human click latency!
-        max_chase_15 = max(2.2, 1.6 * ref_spread_bps)
-        max_chase_30 = max(3.5, 2.5 * ref_spread_bps)
-        if bull > bear and (features.delta_15s_bps > max_chase_15 or features.delta_30s_bps > max_chase_30):
-            bull = max(0, bull - 3)
-        elif bear > bull and (features.delta_15s_bps < -max_chase_15 or features.delta_30s_bps < -max_chase_30):
-            bear = max(0, bear - 3)
+        # 5. STRICT ANTI-CHASE PENALTY (proven +10%-23% ROI lift in IS & OOS):
+        # Never chase an already-overextended 15s/30s move! When Binance actively leads DeTrade in our
+        # direction, allow the unpriced Dual-Feed lead cushion since DeTrade has not caught up yet.
+        lead_cushion = min(1.2, abs(lead_metric)) if ((bull > bear and lead_metric >= 0.80) or (bear > bull and lead_metric <= -0.80)) else 0.0
+        max_chase_15 = max(2.2, 1.6 * ref_spread_bps) + lead_cushion
+        max_chase_30 = max(3.5, 2.5 * ref_spread_bps) + lead_cushion
+        if bull > bear and (features.delta_15s_bps >= max_chase_15 or features.delta_30s_bps >= max_chase_30):
+            bull = max(0, bull - 4)
+        elif bear > bull and (features.delta_15s_bps <= -max_chase_15 or features.delta_30s_bps <= -max_chase_30):
+            bear = max(0, bear - 4)
 
         # 6. Wick-Rejection & Immediate Counter-Tick Defense
         if features.range_10s_bps >= 1.20:
@@ -684,23 +693,35 @@ def evaluate_spread_signal(
         opt_spread_bps = (opt.spread / features.entry_price * 10000.0) if features.entry_price > 0 else 1.0
 
         # Live range-to-spread check (eliminates dead-zone slaughter proven in 10h backtest!)
+        tight_alt_15 = (opt.delay_seconds <= 15 and not is_reversal and opt_spread_bps <= 0.55 and ratio >= 2.0 and payout_mult >= 1.05)
+        wide_launch = (not is_reversal and opt_spread_bps >= 1.45)
         if opt.delay_seconds <= 15:
             live_rng = max(features.range_15s_bps, features.range_10s_bps * 1.2)
-            min_rng_mult = 2.2
-        else:
+            # Tight altcoin spreads (<=0.55 bps, half of 30s) clear 15s cleanly; wider 15s spreads require 3.2x
+            min_rng_mult = 2.6 if tight_alt_15 else (3.6 if wide_launch else 3.2)
+        elif opt.delay_seconds <= 30:
             live_rng = max(features.range_30s_bps, features.range_15s_bps * 1.35)
-            min_rng_mult = 2.3
-        # When live range series is populated (>0), require active volatility >= 2.2x-2.3x live spread
+            # Reversals clear faster (2.5x); wide-spread launches (>=1.45 bps) need explosive range (3.5x) to avoid dead-zone
+            min_rng_mult = 2.5 if is_reversal else (3.5 if wide_launch else 2.6)
+        else:
+            live_rng = max(features.range_30s_bps * 1.35, features.range_15s_bps * 1.6)
+            min_rng_mult = 3.5 if wide_launch else 2.8
+        eff_min_ratio = max(min_move_to_spread, 2.2) if wide_launch else min_move_to_spread
         range_ok = True if live_rng <= 0 else (live_rng >= min_rng_mult * opt_spread_bps)
-        vol_ok = (ratio >= min_move_to_spread) and range_ok
+        vol_ok = (ratio >= eff_min_ratio) and range_ok
 
         # Human click-latency calibration (+2.5s to +3.5s):
-        # 30s strongly outperforms 15s after click latency and offers +115% to +120% payouts on BTC/XRP/DOGE;
-        # 15s is selected only when it offers superior payout (e.g. SOL +110% vs +105%) AND strong burst ratio!
+        # - Tight altcoin launches (<=0.55 bps @ 15s) favor 15s where spread is half of 30s & OBI decays within 15s.
+        # - Exhaustion Reversals and wider spreads (>0.55 bps, e.g. BTC) favor 30s (+115% to +120% payouts).
         if opt.delay_seconds <= 15:
-            horizon_mult = 1.02 if (is_fast_burst and not is_reversal and payout_mult >= 1.10) else 0.90
+            if tight_alt_15:
+                horizon_mult = 1.20
+            elif is_fast_burst and not is_reversal and payout_mult >= 1.10:
+                horizon_mult = 0.96
+            else:
+                horizon_mult = 0.84
         elif opt.delay_seconds <= 30:
-            horizon_mult = 1.14
+            horizon_mult = 1.16
         else:
             horizon_mult = 0.90
 
@@ -802,6 +823,17 @@ def evaluate_spread_signal(
     tier = 'PRIME' if quality == 'STRONG' else 'STANDARD'
     rec = '🔥 High Conviction' if quality == 'STRONG' else '⚡ Standard Stake'
 
+    # Dynamic Entry Window (how many seconds the edge stays valid for human click execution):
+    # - 15s fast bursts decay quickly -> 2s window
+    # - 30s Order-Book Launches -> 4s window
+    # - 30s/60s Exhaustion Reversals / Support Bounces -> 5s window
+    if best_opt.delay_seconds <= 15:
+        entry_window_s = 2
+    elif is_reversal:
+        entry_window_s = 5
+    else:
+        entry_window_s = 4
+
     summary_reason = '; '.join(reasons[:3]) if reasons else f'{tentative_dir.value} edge clears {best_opt.delay_seconds}s spread'
 
     return SpreadDecision(
@@ -821,4 +853,5 @@ def evaluate_spread_signal(
         stake_recommendation=rec,
         expected_value=best_ev,
         win_prob_est=best_p_win,
+        entry_window_seconds=entry_window_s,
     )

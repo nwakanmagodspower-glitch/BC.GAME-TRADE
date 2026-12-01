@@ -290,6 +290,10 @@ class SignalIntelligenceService:
                 is_buyer_maker=None,
             )
 
+        hot_pairs: list[str] = []
+        if decision.direction == SignalDirection.NO_TRADE:
+            hot_pairs = await self._find_hot_pairs(exclude_pair=game_market, max_age=max_age)
+
         details = {
             'engine': settings.strategy_version,
             'game_market': game_market,
@@ -305,6 +309,7 @@ class SignalIntelligenceService:
             'odds_source': chosen.source if chosen else None,
             'entry_price': decision.entry_price,
             'target_price': decision.target_price,
+            'entry_window_seconds': decision.entry_window_seconds,
             'move_to_spread_ratio': round(decision.move_to_spread_ratio, 3),
             'relative_lead_bps': features.relative_lead_bps,
             'basis_dislocation_bps': features.basis_dislocation_bps,
@@ -313,6 +318,7 @@ class SignalIntelligenceService:
             'tfi_2s': features.tfi_2s,
             'dual_feed_synced': bool(dt_book is not None and bn_book is not None),
             'detrade_ws_connected': detrade_observer.connected,
+            'hot_pairs': hot_pairs,
         }
 
         return IntelligenceResult(
@@ -332,6 +338,57 @@ class SignalIntelligenceService:
             target_price=decision.target_price,
             engine_details=details,
         )
+
+    async def _find_hot_pairs(self, *, exclude_pair: str, max_age: float) -> list[str]:
+        """Fast in-memory peek across sibling pairs when a scan returns NO_TRADE (zero network I/O)."""
+        hot: list[str] = []
+        now_utc = datetime.now(timezone.utc)
+        for pair_key, spec in SUPPORTED_SPREAD_PAIRS.items():
+            if pair_key == exclude_pair:
+                continue
+            try:
+                dt_ms = detrade_observer.get_index_snapshot(pair_key, max_age_seconds=max(6.0, max_age))
+                bn_ms = await market_data_service.microstructure_cache.get_snapshot(
+                    spec.binance_symbol,
+                    max_book_age_seconds=max_age,
+                    max_depth_age_seconds=max_age + 2.0,
+                    trade_lookback_seconds=max(35.0, float(settings.signal_trade_flow_lookback_seconds)),
+                    reference_time=None,
+                )
+                dt_book = dt_ms.book_ticker if (dt_ms and dt_ms.is_fresh) else None
+                bn_book = bn_ms.book_ticker if (bn_ms and bn_ms.is_fresh) else None
+                if dt_book is None and bn_book is None:
+                    continue
+                bn_books = await market_data_service.microstructure_cache.get_book_history(
+                    spec.binance_symbol,
+                    lookback_seconds=35.0,
+                    reference_time=None,
+                )
+                candles = await market_data_service.get_cached_candles(spec.binance_symbol)
+                feats = build_spread_features(
+                    pair_key,
+                    detrade_book=dt_book,
+                    detrade_ticks=list(dt_ms.recent_ticks) if dt_ms else [],
+                    detrade_bars=list(dt_ms.bars_5s) if dt_ms else [],
+                    binance_book=bn_book,
+                    binance_depth=bn_ms.depth if bn_ms else None,
+                    binance_ticks=list(bn_ms.recent_ticks) if bn_ms else [],
+                    binance_bars=list(bn_ms.bars_5s) if bn_ms else [],
+                    binance_books=bn_books,
+                    binance_candles=candles,
+                    now=now_utc,
+                )
+                dec = evaluate_spread_signal(
+                    feats,
+                    min_score=settings.signal_min_score,
+                    min_margin=settings.signal_min_margin,
+                    min_move_to_spread=settings.spread_min_move_ratio,
+                )
+                if dec.direction in {SignalDirection.UP, SignalDirection.DOWN}:
+                    hot.append(pair_key)
+            except Exception:
+                continue
+        return hot
 
 
 signal_intelligence_service = SignalIntelligenceService()

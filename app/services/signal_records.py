@@ -32,7 +32,13 @@ class SignalRecordService:
 
         recorded_at = utcnow()
         delay_s = result.delay_seconds or settings.default_expiry_seconds
+        entry_win_s = (
+            int(result.decision.entry_window_seconds)
+            if result.decision is not None and getattr(result.decision, 'entry_window_seconds', None)
+            else (2 if delay_s <= 15 else 4)
+        )
         expiry_at = (recorded_at + timedelta(seconds=delay_s)) if is_trade else None
+        entry_window_end = (recorded_at + timedelta(seconds=entry_win_s)) if is_trade else None
 
         feature_data = result.features.to_dict() if result.features is not None else {}
         if result.decision is not None:
@@ -75,7 +81,7 @@ class SignalRecordService:
             created_at=recorded_at,
             entry_at=recorded_at if is_trade else None,
             entry_window_start=recorded_at if is_trade else None,
-            entry_window_end=None,
+            entry_window_end=entry_window_end,
             expiry_at=expiry_at,
             reference_entry_price=result.reference_price if is_trade else None,
             features_snapshot=feature_data,

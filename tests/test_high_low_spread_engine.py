@@ -407,3 +407,77 @@ def test_anti_chase_blocks_buying_already_overextended_30s_pump_and_fades_on_obi
     assert dec_fade.regime_label == 'Exhaustion Reversal'
     assert dec_fade.selected_option is not None
     assert dec_fade.selected_option.delay_seconds == 30
+    assert dec_fade.entry_window_seconds == 5
+
+
+def test_falling_knife_blocked_and_dynamic_entry_window_scales_by_timer_and_regime():
+    from app.integrations.detrade_spread import SpreadContractOption
+
+    # 1. Tight-spread 15s altcoin launch -> selects 15s with 2s dynamic entry window
+    tight_opts = [
+        SpreadContractOption('XRP/USD', 15, 0.00004, 110.0, 110.0),
+        SpreadContractOption('XRP/USD', 30, 0.00008, 115.0, 115.0),
+    ]
+    launch_15 = SpreadFeatures(
+        game_market='XRP/USD',
+        binance_symbol='XRPUSDT',
+        entry_price=1.0000,
+        binance_mid=1.0000,
+        binance_microprice=1.0000,
+        detrade_price=1.0000,
+        relative_lead_bps=0.25,
+        obi_l5=0.55,
+        tfi_5s=0.48,
+        tfi_2s=0.35,
+        delta_2s_bps=0.20,
+        delta_5s_bps=0.40,
+        delta_15s_bps=0.60,
+        delta_30s_bps=0.80,
+        delta_180s_bps=0.50,
+        fractal_efficiency=0.65,
+        ema_trend='BULLISH',
+        realized_15s_move=0.00012,  # 3.0x 15s spread
+        realized_30s_move=0.00016,  # 2.0x 30s spread
+        realized_60s_move=0.00024,
+        crowd_up_ratio=0.50,
+        range_15s_bps=1.80,
+        range_30s_bps=2.50,
+    )
+    dec_15 = evaluate_spread_signal(launch_15, options=tight_opts)
+    assert dec_15.direction == SignalDirection.UP
+    assert dec_15.selected_option is not None
+    assert dec_15.selected_option.delay_seconds == 15
+    assert dec_15.entry_window_seconds == 2
+
+    # 2. Same setup on 30s BTC launch -> selects 30s with 4s dynamic entry window
+    btc_opts = [
+        SpreadContractOption('BTC/USD', 30, 5.5, 115.0, 115.0),
+        SpreadContractOption('BTC/USD', 60, 7.2, 100.0, 100.0),
+    ]
+    launch_30 = SpreadFeatures(
+        **{
+            **launch_15.to_dict(),
+            'game_market': 'BTC/USD',
+            'binance_symbol': 'BTCUSDT',
+            'entry_price': 60000.0,
+            'binance_mid': 60000.0,
+            'binance_microprice': 60000.0,
+            'detrade_price': 60000.0,
+            'realized_15s_move': 8.0,
+            'realized_30s_move': 12.0,
+            'realized_60s_move': 16.0,
+            'range_30s_bps': 3.5,
+        }
+    )
+    dec_30 = evaluate_spread_signal(launch_30, options=btc_opts)
+    assert dec_30.direction == SignalDirection.UP
+    assert dec_30.selected_option is not None
+    assert dec_30.selected_option.delay_seconds == 30
+    assert dec_30.entry_window_seconds == 4
+
+    # 3. Falling-knife protection: trying to buy UP while 15s & 5s are actively dumping -> NO_TRADE
+    falling_knife = SpreadFeatures(
+        **{**launch_30.to_dict(), 'delta_5s_bps': -0.80, 'delta_15s_bps': -1.40, 'relative_lead_bps': 0.0}
+    )
+    dec_knife = evaluate_spread_signal(falling_knife, options=btc_opts)
+    assert dec_knife.direction == SignalDirection.NO_TRADE

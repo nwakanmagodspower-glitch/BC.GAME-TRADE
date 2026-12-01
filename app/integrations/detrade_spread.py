@@ -165,13 +165,11 @@ class SpreadOddsRegistry:
     ) -> None:
         if isinstance(symbol_or_payload, dict):
             raw_sym = str(symbol_or_payload.get('symbol') or '')
-            st = symbol_or_payload.get('status')
-            ord_st = symbol_or_payload.get('orderStatus', st)
+            st = symbol_or_payload.get('onlineStatus', symbol_or_payload.get('status'))
             is_on = st in (1, True, '1', 'ONLINE')
-            is_ord = ord_st in (None, 1, True, '1', 'ONLINE')
             norm = raw_sym.strip().upper().replace('-', '/')
             if norm in SUPPORTED_SPREAD_PAIRS:
-                self._pair_online[norm] = bool(is_on and is_ord)
+                self._pair_online[norm] = bool(is_on)
             return
         norm = symbol_or_payload.strip().upper().replace('-', '/')
         if norm in SUPPORTED_SPREAD_PAIRS:
@@ -204,6 +202,8 @@ class SpreadOddsRegistry:
             return False
         status_val = payload.get('status')
         is_active = status_val in (None, 1, True, '1', 'ONLINE')
+        if is_active:
+            self._pair_online[sym] = True
         self._options[(sym, sec)] = SpreadContractOption(
             symbol=sym,
             delay_seconds=sec,

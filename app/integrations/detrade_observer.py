@@ -88,10 +88,12 @@ class DeTradeObserver:
                 if sym_resp.status_code == 200:
                     for item in (sym_resp.json().get('data') or []):
                         if isinstance(item, dict) and item.get('symbol'):
+                            # DeTrade's `onlineStatus` indicates market availability; `orderStatus` is a
+                            # user-session flag (false when unauthenticated or with no open order).
                             spread_odds_registry.update_symbol_status(
                                 str(item['symbol']),
                                 bool(item.get('onlineStatus', True)),
-                                bool(item.get('orderStatus', True)),
+                                True,
                             )
                 if token:
                     auth_headers = {

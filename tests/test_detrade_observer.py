@@ -129,3 +129,26 @@ async def test_ingest_kline_tick_deduplicates_overlapping_rest_timestamps():
     # Identical latest timestamp refreshes liveness without duplicating _recent_ticks
     assert await observer._ingest_kline_tick(t2_same_ts, source='REST_BOOTSTRAP') is True
     assert len(observer._recent_ticks['BTC-USD']) == 2
+
+
+def test_symbol_status_ignores_session_order_status_false_and_keeps_btc_online():
+    from app.integrations.detrade_spread import SpreadOddsRegistry
+
+    reg = SpreadOddsRegistry()
+    # DeTrade returns onlineStatus=True, orderStatus=False for unauthenticated / no-open-order sessions
+    reg.update_symbol_status({'symbol': 'BTC/USD', 'onlineStatus': True, 'orderStatus': False})
+    assert reg.is_pair_online('BTC/USD') is True
+    assert len(reg.get_options_for_pair('BTC/USD')) >= 1
+
+    # Explicit market suspension still marks pair offline until active odds arrive
+    reg.update_symbol_status({'symbol': 'BTC/USD', 'onlineStatus': False, 'orderStatus': False})
+    assert reg.is_pair_online('BTC/USD') is False
+    assert reg.get_options_for_pair('BTC/USD') == []
+
+    # Receiving active status=1 odds re-marks the pair online automatically
+    assert reg.update_odds_item(
+        {'symbol': 'BTC/USD', 'time': 30, 'spread': 5.5, 'highOdds': 115, 'lowOdds': 115, 'status': 1},
+        source='LIVE_WS',
+    ) is True
+    assert reg.is_pair_online('BTC/USD') is True
+    assert len(reg.get_options_for_pair('BTC/USD')) >= 1
