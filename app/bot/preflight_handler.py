@@ -5,7 +5,8 @@ from telegram.ext import ContextTypes
 
 from app.core.config import get_settings
 from app.core.database import SessionLocal
-from app.integrations.bcgame_rounds import bcgame_round_service
+from app.integrations.detrade_observer import detrade_observer
+from app.integrations.detrade_spread import get_pair_spec
 from app.services.admin_ops import AdminOpsService
 from app.services.market_data import market_data_service
 from app.services.signal_intelligence import signal_intelligence_service
@@ -25,7 +26,7 @@ def _owner_private_chat(update: Update) -> bool:
 
 
 async def preflight_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Owner-only, read-only readiness check for a real recording session."""
+    """Owner-only, read-only readiness check for High/Low Spread live sessions."""
     if not _owner_private_chat(update):
         if update.effective_chat:
             await update.effective_chat.send_message(
@@ -39,66 +40,34 @@ async def preflight_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             default=settings.signals_enabled,
         )
 
+    spec = get_pair_spec(settings.game_market)
     snapshot = await market_data_service.cache.get_snapshot(
-        settings.analysis_pair,
+        spec.binance_symbol,
         settings.market_data_max_age_seconds,
     )
-    candles = await market_data_service.get_cached_candles(settings.analysis_pair)
-    candle_refresh_age = await market_data_service.cache.get_candle_refresh_age_seconds(
-        settings.analysis_pair
-    )
-    trade_count, trade_span = await market_data_service.cache.get_trade_window_metrics(
-        settings.analysis_pair,
-        settings.signal_trade_flow_lookback_seconds,
-    )
+    candles = await market_data_service.get_cached_candles(spec.binance_symbol)
+    dt_snap = detrade_observer.get_index_snapshot(settings.game_market, max_age_seconds=6.0)
 
-    timing_mode = settings.signal_timing_mode.upper()
-    timing = None
-    if timing_mode != 'MANUAL_SYNC':
-        timing = await bcgame_round_service.current_round_decision()
-
-    market_ready = bool(snapshot and snapshot.fresh)
-    candles_ready = bool(candles)
-    base_ready = (
+    binance_ready = bool(snapshot and snapshot.fresh)
+    detrade_ready = bool(dt_snap and dt_snap.is_fresh)
+    recording_ready = (
         settings.signal_mode.upper() == 'LIVE'
         and signals_enabled
-        and market_ready
-        and candles_ready
+        and (binance_ready or detrade_ready)
     )
-    if timing_mode == 'MANUAL_SYNC':
-        timer_ready = True
-        timer_text = 'MANUAL — no authoritative BCGAME countdown'
-    elif timing and timing.actionable:
-        timer_ready = True
-        remaining = timing.remaining_seconds
-        timer_text = (
-            f'SYNCED — {remaining:.2f}s remaining'
-            if remaining is not None
-            else 'SYNCED — actionable round'
-        )
-    elif timing and not timing.synchronized and timing_mode == 'HYBRID_SYNC':
-        timer_ready = False
-        timer_text = 'FALLBACK AVAILABLE — authoritative timer is unavailable'
-    else:
-        timer_ready = False
-        timer_text = f'WAIT — {timing.reason if timing else "timer unavailable"}'
 
-    recording_ready = base_ready and timer_ready
     market_age = f'{snapshot.age_seconds:.3f}s' if snapshot else 'n/a'
-    candle_age = f'{candle_refresh_age:.1f}s' if candle_refresh_age is not None else 'n/a'
     engine = signal_intelligence_service.operational_status()
     compute_ms = engine['last_compute_duration_ms']
     compute_text = f'{compute_ms} ms' if compute_ms is not None else 'not scanned since startup'
 
     await update.effective_chat.send_message(
-        '🎬 LIVE RECORDING PREFLIGHT\n\n'
+        '🎬 HIGH/LOW SPREAD PREFLIGHT\n\n'
         f'Verdict: {"READY TO SCAN" if recording_ready else "WAIT — NOT READY"}\n'
         f'Signals: {"ON" if signals_enabled else "OFF"} • Mode: {settings.signal_mode.upper()}\n'
-        f'BTC stream: {"FRESH" if market_ready else "NOT FRESH"} • age {market_age}\n'
-        f'1m candles: {"READY" if candles_ready else "NOT READY"} • refresh age {candle_age}\n'
-        f'Recent trades: {trade_count} across {trade_span:.1f}s (optional evidence)\n'
-        f'BCGAME timer: {timer_text}\n'
+        f'Binance {spec.binance_symbol}: {"FRESH" if binance_ready else "WARMING UP"} • age {market_age}\n'
+        f'DeTrade Index ({settings.game_market}): {"FRESH" if detrade_ready else "WARMING UP"}\n'
+        f'1m Context Candles: {"READY" if candles else "OPTIONAL"}\n'
         f'Last prediction compute: {compute_text}\n\n'
-        'This confirms the technical scan path only. A safe scan may still return '
-        'NO TRADE; no system can guarantee a winning 5-second outcome.'
+        'Instant entry is active for High/Low Spread (no round countdown waiting).'
     )

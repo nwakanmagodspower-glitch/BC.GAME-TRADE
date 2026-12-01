@@ -9,14 +9,10 @@ from sqlalchemy.orm import sessionmaker
 from app.bot import handlers, signal_views
 from app.core.database import Base
 from app.models.entities import OnboardingStep, Signal, SignalDirection, SignalStatus, User, UserStatus
-from app.services.channel_broadcaster import ChannelLiveBroadcaster
 from app.services.lead_funnel_scheduler import LeadFunnelScheduler
 from app.services.onboarding import OnboardingService
 from app.services.user_signals import UserSignalService
-from app.signals.microstructure.decision import decide_microstructure
-from app.signals.microstructure.features import MicrostructureFeatureSnapshot
-from app.signals.microstructure.scoring import score_microstructure_features
-from tests.test_microstructure_scoring import create_feature_snapshot
+from app.signals.spread_engine import SpreadFeatures, evaluate_spread_signal
 
 
 def make_test_db():
@@ -197,245 +193,87 @@ async def test_lead_funnel_scheduler_sends_reminders(monkeypatch):
 
 
 # ==========================================
-# TASK 2: 15-Second Channel Live Countdown
+# TASK 2: Spread Protection & Chop Filters
 # ==========================================
 
-@pytest.mark.asyncio
-async def test_channel_live_broadcaster_sequence(monkeypatch):
-    monkeypatch.setattr('app.services.channel_broadcaster.settings.analysis_pair', 'BTCUSDT')
-
-    async def mock_sleep(s):
-        pass
-    monkeypatch.setattr(asyncio, 'sleep', mock_sleep)
-
-    from app.services.market_data import MarketSnapshot
-    async def mock_get_snapshot(*args, **kwargs):
-        return MarketSnapshot(
-            symbol='BTCUSDT',
-            price=95100.0,
-            event_time=datetime.now(timezone.utc),
-            provider='BINANCE_SPOT',
-            age_seconds=0.1,
-            fresh=True,
-            last_quantity=1.0,
-            is_buyer_maker=False,
-        )
-    monkeypatch.setattr('app.services.market_data.market_data_service.cache.get_snapshot', mock_get_snapshot)
-
-    messages = []
-    replies = []
-    deletes = []
-
-    class MockBot:
-        async def get_me(self):
-            return SimpleNamespace(username='bcgame_bot')
-        async def send_message(self, chat_id, text, **kwargs):
-            msg = SimpleNamespace(message_id=999, text=text)
-            messages.append(text)
-            if 'reply_to_message_id' in kwargs:
-                replies.append((kwargs['reply_to_message_id'], text))
-            return msg
-        async def delete_message(self, chat_id, message_id, **kwargs):
-            deletes.append(message_id)
-
-    broadcaster = ChannelLiveBroadcaster()
-    success = await broadcaster.broadcast_live_round(
-        bot=MockBot(),
-        channel_id='@testchannel',
-        direction=SignalDirection.UP,
+def test_spread_protection_and_chop_filters_format_cleanly():
+    tight_vol_features = SpreadFeatures(
+        game_market='BTC/USD',
+        binance_symbol='BTCUSDT',
         entry_price=95000.0,
+        binance_mid=95000.0,
+        binance_microprice=95000.0,
+        detrade_price=95000.0,
+        relative_lead_bps=1.2,
+        obi_l5=0.35,
+        tfi_5s=0.40,
+        delta_2s_bps=0.8,
+        delta_5s_bps=1.6,
+        delta_15s_bps=2.5,
+        delta_30s_bps=3.0,
+        fractal_efficiency=0.7,
+        ema_trend='BULLISH',
+        realized_15s_move=2.0,
+        realized_30s_move=3.0,   # < 1.15x BTC 30s spread (7.0)
+        realized_60s_move=4.0,
+        crowd_up_ratio=0.52,
     )
+    spread_decision = evaluate_spread_signal(tight_vol_features)
+    assert spread_decision.direction == SignalDirection.NO_TRADE
+    assert spread_decision.quality == 'SPREAD_TOO_WIDE'
 
-    assert success is True
-    # Initial signal and winning threaded reply sent
-    assert len(messages) == 2
-    assert '📡 BCGAME AI — LIVE 5S SIGNAL' in messages[0]
-    assert 'Entry: $95,000.00' in messages[0]
-    assert '✅ ROUND FINISHED — UP WON!' in messages[1]
-    assert 'Session Streak: 1 WINS' in messages[1]
-    assert broadcaster.session_streak == 1
-    assert len(replies) == 1
-    assert replies[0][0] == 999
-
-
-@pytest.mark.asyncio
-async def test_broadcast_live_round_settles_from_authoritative_detrade_end_price(monkeypatch):
-    from app.integrations.detrade_observer import detrade_observer
-    detrade_observer.completed_rounds['test_round_123'] = {
-        'round_id': 'test_round_123',
-        'start_price': 95000.0,
-        'end_price': 95015.50,
-        'win_side': 1,
-    }
-
-    messages = []
-    replies = []
-    class MockBot:
-        async def get_me(self):
-            return SimpleNamespace(username='bcgame_bot')
-        async def send_message(self, chat_id, text, **kwargs):
-            msg = SimpleNamespace(message_id=1001, text=text)
-            messages.append(text)
-            if 'reply_to_message_id' in kwargs:
-                replies.append((kwargs['reply_to_message_id'], text))
-            return msg
-        async def delete_message(self, chat_id, message_id, **kwargs):
-            pass
-
-    broadcaster = ChannelLiveBroadcaster()
-    success = await broadcaster.broadcast_live_round(
-        bot=MockBot(),
-        channel_id='@testchannel',
-        direction=SignalDirection.UP,
-        entry_price=95000.0,
-        round_id='test_round_123',
-    )
-
-    assert success is True
-    assert len(messages) == 2
-    assert 'Close: $95,015.50' in messages[1]
-    assert 'UP WON!' in messages[1]
-
-
-@pytest.mark.asyncio
-async def test_broadcast_live_round_refuses_to_broadcast_unconfirmed_zero_prices(monkeypatch):
-    from app.integrations.detrade_observer import detrade_observer
-
-    # Simulate DeTrade sending placeholder 0.0 prices during betting/cutoff phase
-    detrade_observer.completed_rounds['test_zero_round'] = {
-        'round_id': 'test_zero_round',
-        'start_price': 0.0,
-        'end_price': 0.0,
-        'win_side': 2,
-    }
-
-    messages = []
-    deleted = []
-    class MockBot:
-        async def get_me(self):
-            return SimpleNamespace(username='bcgame_bot')
-        async def send_message(self, chat_id, text, **kwargs):
-            messages.append(text)
-            return SimpleNamespace(message_id=1002, text=text)
-        async def delete_message(self, chat_id, message_id, **kwargs):
-            deleted.append(message_id)
-
-    broadcaster = ChannelLiveBroadcaster()
-    success = await broadcaster.broadcast_live_round(
-        bot=MockBot(),
-        channel_id='@testchannel',
-        direction=SignalDirection.UP,
-        entry_price=95000.0,
-        round_id='test_zero_round',
-    )
-
-    assert success is False
-    # Only the initial message was sent, no winning result was broadcasted
-    assert len(messages) == 1
-    assert 1002 in deleted
-    # Verified: unconfirmed round does NOT lock out the channel for 15 minutes
-    assert broadcaster._last_broadcast_at is None
-
-
-# ==========================================
-# TASK 3: Micro-Chop Filter & Discipline
-# ==========================================
-
-def test_micro_chop_flat_market_filter_returns_hold_signal():
-    features = MicrostructureFeatureSnapshot(
-        **{
-            **create_feature_snapshot().to_dict(),
-            "range_20s": 0.35,
-            "lead_range_dollars": 0.30,
-            "bar_5s_range": 0.20,
-            "regime_classification": "NEUTRAL_CHOP",
-        }
-    )
-    score = score_microstructure_features(features, is_synthetic=True)
-    decision = decide_microstructure(score, features, is_synthetic=True, min_5s_range=1.50)
-
-    assert decision.direction == SignalDirection.NO_TRADE
-    assert 'HOLD / CHOP DETECTED' in decision.reason
-    assert decision.quality == 'HOLD / CHOP DETECTED'
-
-    # Check signal views formatting
-    sig = Signal(
+    spread_sig = Signal(
+        market='BTC/USD',
         direction=SignalDirection.NO_TRADE,
         status=SignalStatus.NO_TRADE,
-        status_reason=decision.reason,
-        features_snapshot={'_decision': {'quality': 'HOLD / CHOP DETECTED'}},
+        delay_seconds=30,
+        spread_value=7.0,
+        status_reason=spread_decision.reason,
+        features_snapshot={'_decision': spread_decision.to_dict()},
     )
-    formatted = signal_views.format_signal(sig)
-    assert '⏸️ HOLD / CHOP DETECTED' in formatted
-    assert 'AI Capital Protection: Active' in formatted
-    assert '🎯 Action: 🛡️ Skip Round' in formatted
+    formatted_spread = signal_views.format_signal(spread_sig)
+    assert '⚪ NO TRADE — Spread Protection Active' in formatted_spread
+    assert '🎯 Action: 🛡️ Skip & tap Scan again in ~10s' in formatted_spread
+
+    chop_features = SpreadFeatures(
+        game_market='XRP/USD',
+        binance_symbol='XRPUSDT',
+        entry_price=2.4500,
+        binance_mid=2.4500,
+        binance_microprice=2.4500,
+        detrade_price=2.4500,
+        relative_lead_bps=0.02,
+        obi_l5=0.01,
+        tfi_5s=-0.02,
+        delta_2s_bps=0.05,
+        delta_5s_bps=0.04,
+        delta_15s_bps=-0.05,
+        delta_30s_bps=0.02,
+        fractal_efficiency=0.18,
+        ema_trend='NEUTRAL',
+        realized_15s_move=0.0012,
+        realized_30s_move=0.0020,
+        realized_60s_move=0.0030,
+        crowd_up_ratio=0.50,
+    )
+    chop_decision = evaluate_spread_signal(chop_features)
+    assert chop_decision.direction == SignalDirection.NO_TRADE
+    assert chop_decision.quality == 'HOLD / CHOP DETECTED'
+
+    chop_sig = Signal(
+        market='XRP/USD',
+        direction=SignalDirection.NO_TRADE,
+        status=SignalStatus.NO_TRADE,
+        status_reason=chop_decision.reason,
+        features_snapshot={'_decision': chop_decision.to_dict()},
+    )
+    formatted_chop = signal_views.format_signal(chop_sig)
+    assert '⏸️ NO TRADE — Balanced Order Flow' in formatted_chop
+    assert 'AI Capital Protection' in formatted_chop
 
 
 @pytest.mark.asyncio
-async def test_3_win_session_discipline_tracker(monkeypatch):
-    db = make_test_db()
-    session_factory = sessionmaker(bind=db.bind)
-    monkeypatch.setattr(handlers, 'SessionLocal', session_factory)
-    monkeypatch.setattr('app.services.user_signals.settings.signal_mode', 'LIVE')
-    monkeypatch.setattr('app.services.user_signals.settings.signals_enabled', True)
-    monkeypatch.setattr(handlers.settings, 'session_discipline_cooldown_minutes', 15)
-    monkeypatch.setattr('app.services.user_signals.settings.session_discipline_cooldown_minutes', 15)
-
-    user = User(
-        telegram_user_id=555,
-        status=UserStatus.APPROVED,
-        funnel_step='4_VIP_APPROVED',
-        consecutive_wins=0,
-    )
-    db.add(user)
-    db.commit()
-
-    # User records win 1
-    query1 = SimpleNamespace(
-        from_user=SimpleNamespace(id=555),
-        data='discipline:win:1',
-        answer=AsyncMock(),
-        message=SimpleNamespace(reply_text=AsyncMock()),
-    )
-    await handlers.session_discipline_callback(SimpleNamespace(callback_query=query1), SimpleNamespace())
-    db.refresh(user)
-    assert user.consecutive_wins == 1
-    assert user.session_cooldown_until is None
-
-    # User records win 2
-    query2 = SimpleNamespace(
-        from_user=SimpleNamespace(id=555),
-        data='discipline:win:2',
-        answer=AsyncMock(),
-        message=SimpleNamespace(reply_text=AsyncMock()),
-    )
-    await handlers.session_discipline_callback(SimpleNamespace(callback_query=query2), SimpleNamespace())
-    db.refresh(user)
-    assert user.consecutive_wins == 2
-
-    # User records win 3 -> triggers 15-minute discipline cooldown!
-    query3 = SimpleNamespace(
-        from_user=SimpleNamespace(id=555),
-        data='discipline:win:3',
-        answer=AsyncMock(),
-        message=SimpleNamespace(reply_text=AsyncMock()),
-    )
-    await handlers.session_discipline_callback(SimpleNamespace(callback_query=query3), SimpleNamespace())
-    db.refresh(user)
-    assert user.session_cooldown_until is not None
-    cooldown = user.session_cooldown_until.replace(tzinfo=timezone.utc) if user.session_cooldown_until.tzinfo is None else user.session_cooldown_until
-    assert cooldown > datetime.now(timezone.utc)
-
-    # When user attempts to scan while cooldown is active: blocked by AI discipline protection
-    service = UserSignalService(db)
-    res = await service.request_scan(user.id)
-    assert res.available is False
-    assert '3-WIN SESSION DISCIPLINE COOLDOWN ACTIVE' in res.reason
-    assert '15-minute cooldown' in res.reason
-
-
-@pytest.mark.asyncio
-async def test_no_cooldown_by_default(monkeypatch):
+async def test_no_cooldown_by_default_and_unlimited_spread_scans(monkeypatch):
     db = make_test_db()
     session_factory = sessionmaker(bind=db.bind)
     monkeypatch.setattr(handlers, 'SessionLocal', session_factory)
@@ -459,10 +297,8 @@ async def test_no_cooldown_by_default(monkeypatch):
     )
     await handlers.session_discipline_callback(SimpleNamespace(callback_query=query), SimpleNamespace())
     db.refresh(user)
-    # Consecutive wins reset, but NO cooldown is set!
     assert user.consecutive_wins == 0
     assert user.session_cooldown_until is None
-    # User message confirms terminal remains unlocked
     query.message.reply_text.assert_called_once()
     msg = query.message.reply_text.call_args[0][0]
     assert 'Your terminal remains 100% unlocked' in msg

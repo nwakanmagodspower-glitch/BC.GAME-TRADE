@@ -227,6 +227,16 @@ class FiveSecondBarAggregator:
             return bars[-limit:]
         return bars
 
+    def get_bars_with_forming(self, limit: int | None = None) -> list[FiveSecondBar]:
+        """Return closed bars plus the live forming 5s bar so latest momentum has zero bucket lag."""
+        bars = list(self._closed_bars)
+        forming = self.get_forming_bar()
+        if forming is not None:
+            bars.append(forming)
+        if limit is not None and limit > 0:
+            return bars[-limit:]
+        return bars
+
     def get_last_closed_bar(self) -> FiveSecondBar | None:
         if self._closed_bars:
             return self._closed_bars[-1]

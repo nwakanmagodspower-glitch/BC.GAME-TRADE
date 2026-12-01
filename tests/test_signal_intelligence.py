@@ -1,106 +1,115 @@
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
-from app.integrations.market_data.base import Candle, MarketTick
+import pytest
+
+from app.integrations.market_data.base import BookTicker, DepthLevel, DepthSnapshot, MarketTick
+from app.integrations.market_data.five_second_bar import FiveSecondBar
 from app.models.entities import SignalDirection
-from app.services.signal_intelligence import (
-    ENGINE_NAME,
-    IntelligenceResult,
-    SignalIntelligenceService,
-)
-from app.signals.decision import decide
-from app.signals.features import build_features
-from app.signals.scoring import score_features
+from app.services import signal_intelligence
+from app.services.signal_intelligence import ENGINE_NAME, SignalIntelligenceService
 
 
-def make_candles(direction: int = 1) -> list[Candle]:
-    now = datetime.now(timezone.utc) - timedelta(minutes=60)
-    candles = []
-    price = 60000.0
-    for i in range(60):
-        open_price = price
-        step = 25.0 * direction if direction else (2.0 if i % 2 else -2.0)
-        close_price = price + step
-        high = max(open_price, close_price) + 10
-        low = min(open_price, close_price) - 10
-        candles.append(Candle(
-            symbol='BTCUSDT', interval='1m', open_time=now + timedelta(minutes=i),
-            close_time=now + timedelta(minutes=i + 1), open=open_price, high=high, low=low,
-            close=close_price, volume=100 + i, quote_volume=0, trade_count=100,
-            taker_buy_base_volume=(70 + i) if direction > 0 else ((30 + i / 4) if direction < 0 else 50),
-            taker_buy_quote_volume=0, closed=True, provider='TEST'))
-        price = close_price
-    return candles
+def _make_bars(base_price: float, step: float, count: int = 12) -> list[FiveSecondBar]:
+    now_ts = int(datetime.now(timezone.utc).timestamp()) - count * 5
+    bars: list[FiveSecondBar] = []
+    price = base_price
+    for i in range(count):
+        open_p = price
+        close_p = price + step
+        high_p = max(open_p, close_p) + abs(step) * 0.5 + base_price * 0.0003
+        low_p = min(open_p, close_p) - abs(step) * 0.5 - base_price * 0.0003
+        bars.append(
+            FiveSecondBar(
+                bucket_ts=now_ts + i * 5,
+                open=open_p,
+                high=high_p,
+                low=low_p,
+                close=close_p,
+                volume=100.0,
+                quote_volume=100.0 * close_p,
+                trades_count=40,
+                taker_buy_volume=75.0 if step >= 0 else 25.0,
+                taker_sell_volume=25.0 if step >= 0 else 75.0,
+                closed=True,
+            )
+        )
+        price = close_p
+    return bars
 
 
-def make_ticks(bullish: bool, *, balanced: bool = False) -> list[MarketTick]:
+@pytest.mark.asyncio
+async def test_signal_intelligence_scans_supported_spread_pairs_and_coalesces(monkeypatch):
     now = datetime.now(timezone.utc)
-    ticks = []
-    for i in range(24):
-        buyer_maker = bool(i % 2) if balanced else not bullish
-        ticks.append(MarketTick(
-            symbol='BTCUSDT', price=61000.0, quantity=1.0,
-            event_time=now - timedelta(milliseconds=(23 - i) * 250),
-            provider='TEST', is_buyer_maker=buyer_maker,
-        ))
-    return ticks
+    service = SignalIntelligenceService()
 
+    dt_book = BookTicker('XRP-USD', 2.4500, 1000.0, 2.4500, 1000.0, now, 'DETRADE_INDEX')
+    dt_ticks = [
+        MarketTick('XRP-USD', 2.4496, 10.0, now - timedelta(seconds=4), 'DETRADE_INDEX', False),
+        MarketTick('XRP-USD', 2.4500, 10.0, now, 'DETRADE_INDEX', False),
+    ]
+    dt_bars = _make_bars(2.4450, 0.0004)
+    dt_snap = SimpleNamespace(is_fresh=True, book_ticker=dt_book, recent_ticks=dt_ticks, bars_5s=dt_bars)
 
-def test_original_engine_produces_up_when_context_and_flow_agree():
-    features = build_features(make_candles(1), make_ticks(True))
-    result = decide(score_features(features), min_score=6, min_margin=3)
-    assert result.direction == SignalDirection.UP
-
-
-def test_original_engine_produces_down_when_context_and_flow_agree():
-    features = build_features(make_candles(-1), make_ticks(False))
-    result = decide(score_features(features), min_score=6, min_margin=3)
-    assert result.direction == SignalDirection.DOWN
-
-
-def test_neutral_context_and_balanced_flow_return_no_trade():
-    features = build_features(make_candles(0), make_ticks(True, balanced=True))
-    result = decide(score_features(features), min_score=6, min_margin=3)
-    assert result.direction == SignalDirection.NO_TRADE
-
-
-def test_original_policy_keeps_valid_and_strong_quality_levels():
-    strong = decide(score_features(build_features(make_candles(1), make_ticks(True))), 6, 3)
-    assert strong.quality in {'VALID', 'STRONG'}
-
-
-def test_timer_metadata_cannot_change_prediction_direction_or_score():
-    decision = decide(score_features(build_features(make_candles(1), make_ticks(True))), 6, 3)
-    base = IntelligenceResult(
-        market='BTCUSDT',
-        direction=decision.direction,
-        quality=decision.quality,
-        reference_price=61000.0,
-        market_snapshot=None,
-        features=None,
-        decision=decision,
-        reason=decision.reason,
-        engine_details={
-            'engine': ENGINE_NAME,
-            'bull_score': decision.bull_score,
-            'bear_score': decision.bear_score,
-            'margin': decision.margin,
-        },
+    bn_book = BookTicker('XRPUSDT', 2.4508, 5000.0, 2.4509, 1000.0, now, 'BINANCE_SPOT')
+    bn_depth = DepthSnapshot(
+        symbol='XRPUSDT',
+        bids=(DepthLevel(2.4508, 6000.0), DepthLevel(2.4507, 4000.0)),
+        asks=(DepthLevel(2.4509, 1200.0), DepthLevel(2.4510, 1000.0)),
+        event_time=now,
+        provider='BINANCE_SPOT',
+    )
+    bn_ticks = [
+        MarketTick('XRPUSDT', 2.4480, 100.0, now - timedelta(seconds=16), 'BINANCE_SPOT', False),
+        MarketTick('XRPUSDT', 2.4492, 120.0, now - timedelta(seconds=5), 'BINANCE_SPOT', False),
+        MarketTick('XRPUSDT', 2.4498, 150.0, now - timedelta(seconds=3), 'BINANCE_SPOT', False),
+        MarketTick('XRPUSDT', 2.4509, 250.0, now - timedelta(milliseconds=300), 'BINANCE_SPOT', False),
+    ]
+    bn_snap = SimpleNamespace(
+        is_fresh=True,
+        book_ticker=bn_book,
+        depth=bn_depth,
+        recent_ticks=bn_ticks,
+        bars_5s=dt_bars,
     )
 
-    early = SignalIntelligenceService._with_timer(base, 12.0, 5.0)
-    late = SignalIntelligenceService._with_timer(base, 3.0, 5.0)
-    wrong_duration = SignalIntelligenceService._with_timer(base, 12.0, 7.0)
+    monkeypatch.setattr(signal_intelligence.detrade_observer, 'get_index_snapshot', lambda *_a, **_k: dt_snap)
 
-    for timed in (early, late, wrong_duration):
-        assert timed.direction == base.direction
-        assert timed.decision == base.decision
-        assert timed.engine_details['bull_score'] == decision.bull_score
-        assert timed.engine_details['bear_score'] == decision.bear_score
-        assert timed.engine_details['margin'] == decision.margin
+    async def get_ms(*_a, **_k):
+        return bn_snap
 
-    assert early.engine_details['timer_validated'] is True
-    assert late.engine_details['timer_validated'] is True
-    assert wrong_duration.engine_details['timer_validated'] is False
+    async def get_spot(*_a, **_k):
+        return None
+
+    async def get_candles(*_a, **_k):
+        return []
+
+    monkeypatch.setattr(signal_intelligence.market_data_service.microstructure_cache, 'get_snapshot', get_ms)
+    monkeypatch.setattr(signal_intelligence.market_data_service.cache, 'get_snapshot', get_spot)
+    monkeypatch.setattr(signal_intelligence.market_data_service, 'get_cached_candles', get_candles)
+
+    result = await service.scan('XRP/USD')
+    assert result.service_available is True
+    assert result.game_market == 'XRP/USD'
+    assert result.market == 'XRPUSDT'
+    assert result.direction == SignalDirection.UP
+    assert result.delay_seconds in {15, 30}
+    assert result.spread_value is not None and result.spread_value > 0
+    assert result.target_price == pytest.approx(result.reference_price + result.spread_value)
+
+    # Immediate repeat scan hits coalescing cache
+    second = await service.scan('XRPUSDT')
+    assert second is result
+    assert service.operational_status()['coalesced_cache_hits'] == 1
+
+
+@pytest.mark.asyncio
+async def test_unsupported_pair_returns_unavailable():
+    service = SignalIntelligenceService()
+    res = await service.scan('AVAX/USD')
+    assert res.service_available is False
+    assert res.direction == SignalDirection.NO_TRADE
+    assert 'Unsupported' in res.reason
 
 
 def test_operational_status_contains_only_engine_health_not_prediction():

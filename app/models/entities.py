@@ -109,6 +109,7 @@ class User(Base):
     session_cooldown_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_reminded_step: Mapped[str | None] = mapped_column(String(32), nullable=True)
     last_reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    preferred_pair: Mapped[str] = mapped_column(String(40), default='BTC/USD')
 
 
 class VerificationRequest(Base):
@@ -185,28 +186,20 @@ class BCGameRound(Base):
 
 class Signal(Base):
     __tablename__ = 'signals'
-    __table_args__ = (
-        Index(
-            'uq_signals_current_per_user',
-            'requested_by_user_id',
-            unique=True,
-            postgresql_where=text(
-                "requested_by_user_id IS NOT NULL AND status IN ('WAITING_ENTRY', 'ACTIVE')"
-            ),
-            sqlite_where=text(
-                "requested_by_user_id IS NOT NULL AND status IN ('WAITING_ENTRY', 'ACTIVE')"
-            ),
-        ),
-    )
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     requested_by_user_id: Mapped[int | None] = mapped_column(ForeignKey('users.id'), nullable=True, index=True)
     bcgame_round_id: Mapped[int | None] = mapped_column(ForeignKey('bcgame_rounds.id'), nullable=True, index=True)
     market: Mapped[str] = mapped_column(String(40), default='BTC/USD', index=True)
-    product: Mapped[str] = mapped_column(String(60), default='BC_UPDOWN_5S')
+    product: Mapped[str] = mapped_column(String(60), default='BC_HIGH_LOW_SPREAD')
     direction: Mapped[SignalDirection] = mapped_column(Enum(SignalDirection), index=True)
     status: Mapped[SignalStatus] = mapped_column(Enum(SignalStatus), index=True)
     strategy_version: Mapped[str] = mapped_column(String(80), index=True)
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    delay_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    spread_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    payout_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    target_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     entry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     entry_window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -2,9 +2,15 @@ from sqlalchemy import select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
-from app.bot.signal_views import build_scan_prompt_keyboard, build_signal_keyboard, format_signal
+from app.bot.signal_views import (
+    build_pair_selector_keyboard,
+    build_scan_prompt_keyboard,
+    build_signal_keyboard,
+    format_signal,
+)
 from app.core.config import get_settings
 from app.core.database import SessionLocal
+from app.integrations.detrade_spread import SUPPORTED_SPREAD_PAIRS
 from app.models.entities import OnboardingStep, User, UserStatus
 from app.services.admin_ops import AdminOpsService
 from app.services.meta_capi import meta_capi_service
@@ -13,8 +19,8 @@ from app.services.user_signals import UserSignalService
 
 settings = get_settings()
 
-SIGNAL_BUTTON = '⚡ BTC 5s Signal'
-STATS_BUTTON = '📊 Win Stats'
+SIGNAL_BUTTON = '⚡ Scan Spread Signal'
+PAIR_BUTTON = '🪙 Switch Pair'
 HELP_BUTTON = 'ℹ️ How It Works'
 SUPPORT_BUTTON = '🆘 Support'
 
@@ -23,8 +29,8 @@ LOCKED_TERMINAL_TEXT = (
     'Before you risk a single kobo or touch the bot, step inside our official VIP community.\n\n'
     'Here is what is happening inside right now:\n'
     '• 💰 Live Results & Payouts — Real screenshots of daily winning trades, bank withdrawal alerts, and member testimonials.\n'
-    '• 📈 Today’s 5-Second Signals — See the exact winning trades our AI predicted this morning (95%+ accuracy).\n'
-    '• 🎥 Live Video Demonstrations — Watch how members take 5-second trades step-by-step.\n\n'
+    '• 📈 High/Low Spread Signals — High-conviction AI breakouts paying +100% to +120% per trade.\n'
+    '• 🎥 Live Video Demonstrations — Watch how members take High/Low Spread trades step-by-step.\n\n'
     '👇 Tap below to step inside. Your AI Scanner Terminal will automatically activate the second you join!'
 )
 
@@ -74,12 +80,12 @@ async def send_onboarding_welcome(bot, chat_id: int, user, db):
                 await bot.send_video(
                     chat_id=chat_id,
                     video=welcome_video,
-                    caption='🎥 Watch this 1-minute video to see how to start making daily profits with our 5-second Bitcoin signals on BCGAME!',
+                    caption='🎥 Watch this 1-minute video to see how to start making daily profits with our High/Low Spread AI signals on BCGAME!',
                 )
             except TypeError:
                 await bot.send_video(
                     video=welcome_video,
-                    caption='🎥 Watch this 1-minute video to see how to start making daily profits with our 5-second Bitcoin signals on BCGAME!',
+                    caption='🎥 Watch this 1-minute video to see how to start making daily profits with our High/Low Spread AI signals on BCGAME!',
                 )
         except Exception:
             pass
@@ -94,11 +100,11 @@ async def send_onboarding_welcome(bot, chat_id: int, user, db):
     text = (
         f'👋 Welcome {first_name}! 🇳🇬\n\n'
         '🤖 WHAT IS THIS SYSTEM?\n'
-        'This is an AI-powered intelligence scanner built specifically for BCGAME’s Bitcoin (BTC/USD) 5-Second Up/Down trading arena.\n\n'
+        'This is an AI-powered breakout scanner built specifically for BCGAME’s High/Low Spread trading arena.\n\n'
         '⚡ HOW IT WORKS:\n'
-        '1️⃣ The AI scans live Bitcoin order flow & price momentum every second.\n'
-        '2️⃣ It predicts high-probability 5-second rounds (🟢 UP or 🔴 DOWN) before each round starts.\n'
-        '3️⃣ You place the signal on your BCGAME account and collect your profit in 5 seconds!\n\n'
+        '1️⃣ The AI tracks real-time Binance order books & DeTrade’s 500ms Composite Index.\n'
+        '2️⃣ It identifies high-conviction breakouts (🟢 UP or 🔴 DOWN) that cleanly beat the live Spread.\n'
+        '3️⃣ You select the recommended timer (15s or 30s) on BCGAME and collect +100% to +120% profit!\n\n'
         '💎 100% FREE VIP TRIAL:\n'
         'Standard VIP access costs ₦50,000/month, but you can claim a 100% Free VIP Trial today.\n\n'
         '💡 YOUR MONEY STAYS IN YOUR CONTROL:\n'
@@ -120,12 +126,8 @@ def _button(label: str, data: str) -> InlineKeyboardMarkup:
 
 
 def _approved_menu(is_admin: bool = False) -> ReplyKeyboardMarkup:
-    if is_admin:
-        keyboard = [[SIGNAL_BUTTON], [STATS_BUTTON, HELP_BUTTON], [SUPPORT_BUTTON]]
-    else:
-        keyboard = [[SIGNAL_BUTTON], [HELP_BUTTON, SUPPORT_BUTTON]]
     return ReplyKeyboardMarkup(
-        keyboard,
+        [[SIGNAL_BUTTON], [PAIR_BUTTON, HELP_BUTTON], [SUPPORT_BUTTON]],
         resize_keyboard=True,
         is_persistent=True,
     )
@@ -147,49 +149,34 @@ async def _run_signal_scan(chat, db, user) -> None:
     )
 
 
-async def _send_help(chat) -> None:
+async def _send_pair_selector(chat, db, user) -> None:
+    active_pair = UserSignalService(db).get_user_pair(user)
     await chat.send_message(
-        'ℹ️ HOW IT WORKS\n\n'
-        '⚡ BCGAME BTC/USD — 5 SECOND UP/DOWN\n\n'
-        '1️⃣ CHOOSE YOUR STAKE ROOM\n'
-        'Open BCGAME Up/Down and select any room of your choice:\n'
-        '• $1–$50\n'
-        '• $50–$100\n'
-        '• $100–$200+\n\n'
-        '💡 The signal works universally across ALL rooms because every room shares the exact same 5-second Bitcoin chart, Start Rate, and End Rate!\n\n'
-        '2️⃣ WAIT FOR A FRESH ROUND\n'
-        'Watch the round timer on BC.GAME and wait for a new order countdown to begin (~15–20s).\n\n'
-        '3️⃣ SCAN FOR SIGNAL\n'
-        'Watch the countdown on BC.GAME. Tap ⚡ BTC 5s Signal when the clock is dropping from 12 down to 8 seconds for maximum comfort and accuracy.\n\n'
-        '4️⃣ READ THE SIGNAL GUIDE\n'
-        '🟢 UP — Strong upward move\n'
-        '🔴 DOWN — Strong downward move\n'
-        '⚪ NO TRADE — Flat or sideways market (skip round)\n\n'
-        '5️⃣ PLACE THE TRADE\n'
-        'If you receive UP or DOWN, return to BC.GAME and tap that direction immediately before the countdown reaches 0:00.\n\n'
-        '6️⃣ RESULT\n'
-        'At 0:00, BCGAME records the Start Rate. Five seconds later it records the End Rate.\n\n'
-        'End Rate > Start Rate → UP wins\n'
-        'End Rate ≤ Start Rate → DOWN wins'
+        '🪙 SELECT YOUR HIGH/LOW SPREAD PAIR\n\n'
+        f'🎯 Currently Locked Pair: {active_pair}\n\n'
+        'Match this exact pair on your BC.GAME High/Low Spread screen so every scan matches the chart in front of you.\n'
+        '💡 Tip: XRP/USD and SOL/USD (15s/30s) have the tightest spread-to-movement ratio!',
+        reply_markup=build_pair_selector_keyboard(active_pair),
     )
 
 
-async def _send_stats(chat, db) -> None:
-    from app.services.trading_stats import format_stats_message, get_performance_stats
-    stats = get_performance_stats(db)
-    msg = format_stats_message(stats)
-    await chat.send_message(msg)
-
-
-async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.effective_chat or not update.effective_user:
-        return
-    is_admin = bool(settings.owner_telegram_id and update.effective_user.id == settings.owner_telegram_id)
-    if not is_admin:
-        await update.effective_chat.send_message('🔒 Win stats are reserved for administrators.')
-        return
-    with SessionLocal() as db:
-        await _send_stats(update.effective_chat, db)
+async def _send_help(chat) -> None:
+    await chat.send_message(
+        'ℹ️ HOW IT WORKS — HIGH/LOW SPREAD\n\n'
+        '⚡ BCGAME CRYPTO HIGH/LOW SPREAD\n\n'
+        '1️⃣ MATCH YOUR TRADING PAIR\n'
+        'Open BC.GAME High/Low Spread (bc.game/trading/spread). Default is BTC/USD, or tap 🪙 Switch Pair here to lock onto XRP/USD (Best Spread Edge), SOL/USD, or DOGE/USD.\n\n'
+        '2️⃣ SCAN ANYTIME (NO COUNTDOWN WAITING)\n'
+        'Tap ⚡ Scan Spread Signal whenever you are ready. High/Low Spread starts your trade the instant you click — and allows unlimited concurrent trades!\n\n'
+        '3️⃣ READ THE SIGNAL CARD\n'
+        '🟢 UP — Price expected to rise & break above Start + Spread\n'
+        '🔴 DOWN — Price expected to fall & break below Start − Spread\n'
+        '⚪ NO TRADE — Movement too small to clear the live Spread safely (skip & scan again)\n\n'
+        '4️⃣ PLACE THE TRADE\n'
+        'Select the exact Timer shown on the signal (e.g. 15s or 30s) on BC.GAME, enter your stake, and tap UP or DOWN immediately.\n\n'
+        '5️⃣ PAYOUT RULE\n'
+        'When your trend is right AND price breaks past the Spread at expiry, you win +100% to +120% profit!'
+    )
 
 
 async def _send_support(chat) -> None:
@@ -267,14 +254,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     pass
 
         if user.status == UserStatus.APPROVED:
+            active_pair = UserSignalService(db).get_user_pair(user)
             welcome_text = (
-                '⚡ BCGAME AI SIGNALS — VIP ACCESS\n\n'
+                '⚡ BCGAME HIGH/LOW SPREAD — VIP ACCESS\n\n'
                 f'👋 Welcome {tg_user.first_name or "Trader"}!\n'
-                '✅ Access active! Choose what you want to do below.\n\n'
-                '🎯 Universal Signals: Works on ALL rooms ($1–$50, $50–$100, $100–$200+).'
+                f'🎯 Locked Pair: {active_pair}\n'
+                '✅ Access active! Tap Scan anytime or use 🪙 Switch Pair to change coins.'
             )
-            is_admin = bool(settings.owner_telegram_id and tg_user.id == settings.owner_telegram_id)
-            await update.effective_chat.send_message(welcome_text, reply_markup=_approved_menu(is_admin=is_admin))
+            await update.effective_chat.send_message(welcome_text, reply_markup=_approved_menu())
             return
         if user.status == UserStatus.SUSPENDED:
             await update.effective_chat.send_message('Your access is suspended. Please contact support.')
@@ -539,12 +526,8 @@ async def text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
             text = update.message.text.strip()
             if text == SIGNAL_BUTTON:
                 await _run_signal_scan(update.effective_chat, db, user)
-            elif text in (STATS_BUTTON, '/stats'):
-                is_admin = bool(settings.owner_telegram_id and update.effective_user.id == settings.owner_telegram_id)
-                if is_admin:
-                    await _send_stats(update.effective_chat, db)
-                else:
-                    await update.effective_chat.send_message('🔒 Win stats are reserved for administrators.')
+            elif text == PAIR_BUTTON:
+                await _send_pair_selector(update.effective_chat, db, user)
             elif text == HELP_BUTTON:
                 await _send_help(update.effective_chat)
             elif text == SUPPORT_BUTTON:
@@ -642,7 +625,7 @@ async def admin_review_callback(update: Update, context: ContextTypes.DEFAULT_TY
             elif 'Pro' in request.admin_note or '15,000' in request.admin_note:
                 amount = 25000.0
         await meta_capi_service.send_purchase_event(user, amount_ngn=amount, tier_name=request.admin_note)
-        await context.bot.send_message(user.telegram_user_id, '✅ VERIFICATION APPROVED\n\nYour BTC 5s signal access is now active. Choose an option below to begin.', reply_markup=_approved_menu())
+        await context.bot.send_message(user.telegram_user_id, '✅ VERIFICATION APPROVED\n\nYour High/Low Spread AI signal access is now active. Tap ⚡ Scan Spread Signal below to begin!', reply_markup=_approved_menu())
         await query.message.reply_text(f'✅ Request #{request.id} approved.')
     elif action == 'resubmit':
         await context.bot.send_message(user.telegram_user_id, '🔄 NEW EVIDENCE NEEDED\n\nPlease send your BCGAME User ID again to start a fresh verification packet.')
@@ -671,20 +654,16 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         if query.data == 'menu:home':
             await query.answer()
-            is_admin = bool(settings.owner_telegram_id and query.from_user.id == settings.owner_telegram_id)
-            await query.message.reply_text('Choose an option below.', reply_markup=_approved_menu(is_admin=is_admin))
+            await query.message.reply_text('Choose an option below.', reply_markup=_approved_menu())
             return
         if query.data in {'menu:signal', 'menu:scan_now'}:
-            await query.answer('Scanning live BTC market…')
+            active_pair = UserSignalService(db).get_user_pair(user)
+            await query.answer(f'Scanning {active_pair} High/Low Spread…')
             await _run_signal_scan(query.message.chat, db, user)
             return
-        if query.data in {'menu:stats', 'menu:performance'}:
+        if query.data == 'menu:pairs':
             await query.answer()
-            is_admin = bool(settings.owner_telegram_id and query.from_user.id == settings.owner_telegram_id)
-            if is_admin:
-                await _send_stats(query.message.chat, db)
-            else:
-                await query.message.reply_text('🔒 Win stats are reserved for administrators.')
+            await _send_pair_selector(query.message.chat, db, user)
             return
         if query.data == 'menu:help':
             await query.answer()
@@ -695,6 +674,30 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _send_support(query.message.chat)
             return
     await query.answer()
+
+
+async def pair_select_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not query or not query.from_user or not query.data:
+        return
+    chosen = query.data.split(':', 2)[2].strip().upper()
+    if chosen not in SUPPORTED_SPREAD_PAIRS:
+        await query.answer('Unsupported pair.', show_alert=True)
+        return
+    with SessionLocal() as db:
+        onboarding = OnboardingService(db)
+        user = onboarding.get_or_create_user(query.from_user)
+        if user.status != UserStatus.APPROVED or user.is_blocked:
+            await query.answer('Approved access is required.', show_alert=True)
+            return
+        locked_pair = UserSignalService(db).set_user_pair(user, chosen)
+    await query.answer(f'Locked to {locked_pair} ✅')
+    await query.edit_message_text(
+        f'✅ ACTIVE PAIR LOCKED: {locked_pair}\n\n'
+        f'1️⃣ Switch your chart on BC.GAME High/Low Spread to {locked_pair}.\n'
+        f'2️⃣ Tap below to scan {locked_pair} anytime!',
+        reply_markup=build_pair_selector_keyboard(locked_pair),
+    )
 
 
 async def channel_gate_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):

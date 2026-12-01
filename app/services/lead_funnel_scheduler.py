@@ -108,7 +108,7 @@ class LeadFunnelScheduler:
                 text = (
                     f"⚡ Hey {first_name}!\n\n"
                     "Your VIP terminal reservation is waiting! 🎯\n\n"
-                    "Select your starting deposit level and link your account to unlock your 5-second Bitcoin signals.\n\n"
+                    "Select your starting deposit level and link your account to unlock your High/Low Spread AI signals.\n\n"
                     "Tap /start anytime to continue where you left off!"
                 )
                 try:

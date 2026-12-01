@@ -6,7 +6,8 @@ from sqlalchemy import func, select
 
 from app.core.config import get_settings
 from app.core.database import SessionLocal
-from app.integrations.bcgame_rounds import bcgame_round_service
+from app.integrations.detrade_observer import detrade_observer
+from app.integrations.detrade_spread import SUPPORTED_SPREAD_PAIRS, get_pair_spec
 from app.models.entities import Broadcast, Signal, SignalStatus, User, UserStatus
 from app.services.admin_ops import AdminOpsService
 from app.services.broadcasts import BroadcastService
@@ -66,25 +67,26 @@ async def admin_ops_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             active = int(db.scalar(select(func.count(Signal.id)).where(Signal.status == SignalStatus.ACTIVE)) or 0)
             latest_broadcast = db.scalar(select(Broadcast).order_by(Broadcast.id.desc()))
             worker = get_worker_status(db)
-        snap = await market_data_service.cache.get_snapshot(settings.analysis_pair, settings.market_data_max_age_seconds)
-        candles = await market_data_service.get_cached_candles(settings.analysis_pair)
-        timing = bcgame_round_service.status()
+        spec = get_pair_spec(settings.game_market)
+        snap = await market_data_service.cache.get_snapshot(spec.binance_symbol, settings.market_data_max_age_seconds)
+        candles = await market_data_service.get_cached_candles(spec.binance_symbol)
+        dt_status = detrade_observer.status_summary()
         bcast = 'none' if latest_broadcast is None else f'#{latest_broadcast.id} {latest_broadcast.status.value} ({latest_broadcast.sent_count}/{latest_broadcast.recipient_count})'
         text = (
-            '📊 SYSTEM STATUS\n\n'
-            f'Product: {settings.game_market} • 5s • ${settings.default_stake_band}\n'
+            '📊 SYSTEM STATUS — HIGH/LOW SPREAD\n\n'
+            f'Product: {settings.default_product}\n'
+            f'Default Pair: {settings.game_market}\n'
+            f'Supported Pairs: {", ".join(SUPPORTED_SPREAD_PAIRS.keys())}\n'
             f'Strategy: {settings.strategy_version}\n'
             f'Mode: {settings.signal_mode}\n'
-            f'Timing: {settings.signal_timing_mode}\n'
-            'Timer buttons: removed — Scan Now uses synchronized timing when available\n'
             f'Signals: {"ON" if enabled else "OFF"}\n'
-            f'External BTC feed: {"FRESH" if snap and snap.fresh else "NOT FRESH"}\n'
-            f'Candle context: {"READY" if candles else "NOT READY"}\n'
+            f'Binance Spot ({spec.binance_symbol}): {"FRESH" if snap and snap.fresh else "WARMING UP"}\n'
+            f'DeTrade Spread WS: {"CONNECTED" if dt_status["connected"] else "PUBLIC INDEX MODE"}\n'
+            f'Candle context: {"READY" if candles else "OPTIONAL"}\n'
             f'Worker: {"HEALTHY" if worker.healthy else "NOT HEALTHY"}\n'
-            f'Timing layer: {"READY" if timing.fresh else "NOT READY"}\n'
-            f'Approved users: {approved}\nWaiting signals: {waiting}\nActive signals: {active}\n'
+            f'Approved users: {approved}\nActive signals: {active}\n'
             f'Latest broadcast: {bcast}'
-            '\n\nBefore recording a live demonstration, run /preflight.'
+            '\n\nRun /spread_status for live spreads or /preflight for readiness.'
         )
         await query.message.reply_text(text); return
 
@@ -96,22 +98,18 @@ async def admin_ops_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         settle_avg = 'n/a' if report.avg_settlement_delay_seconds is None else f'{report.avg_settlement_delay_seconds:.3f}s'
         blockers = 'None' if not report.blockers else '\n'.join(f'• {b}' for b in report.blockers)
         text = (
-            '🧪 5s STRATEGY VALIDATION\n\n'
+            '🧪 HIGH/LOW SPREAD VALIDATION\n\n'
             f'Scans: {report.total_scans}\nDirectional: {report.directional_signals}\nNO TRADE: {report.no_trade}\n'
-            f'Settled external refs: {report.settled} (W {report.wins} / L {report.losses} / T {report.ties})\n'
+            f'Settled refs: {report.settled} (W {report.wins} / L {report.losses} / T {report.ties})\n'
             f'Cancelled: {report.cancelled}\nStuck active: {report.stuck_active}\n'
             f'Start delay avg/max: {entry_avg} / {entry_max}\nEnd-reference delay avg: {settle_avg}\n'
             f'Missing start/end refs: {report.missing_entry_prices}/{report.missing_expiry_prices}\n'
-            f'Technical gate: {"PASSABLE" if report.passable else "BLOCKED"}\n\nBlockers:\n{blockers}\n\n'
-            'External-reference W/L is diagnostic until exact BCGAME Start/End Rate ingestion is integrated.'
+            f'Technical gate: {"PASSABLE" if report.passable else "BLOCKED"}\n\nBlockers:\n{blockers}'
         )
         await query.message.reply_text(text); return
 
     if data in {'adminops:signals:on', 'adminops:signals:off'}:
         enabled = data.endswith(':on')
-        if enabled and not bcgame_round_service.status().fresh:
-            await query.message.reply_text('Cannot enable signals: the configured timing layer is not ready.')
-            return
         with SessionLocal() as db:
             try:
                 AdminOpsService(db).set_signals_enabled(enabled, query.from_user.id)
@@ -227,7 +225,7 @@ async def approve_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f'• Telegram ID: {user.telegram_user_id}\n'
         f'• Username: @{user.telegram_username or "None"}\n'
         f'• Status: APPROVED\n\n'
-        f'The user now has full access to 5-second signals.'
+        f'The user now has full access to High/Low Spread signals.'
     )
     try:
         from app.bot.handlers import _approved_menu
@@ -235,8 +233,8 @@ async def approve_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             user.telegram_user_id,
             '🎉 ACCESS APPROVED!\n\n'
             'Your BCGAME AI Signals account has been activated by the admin.\n'
-            'You now have full access to all 5-second Bitcoin signals.\n\n'
-            'Tap ⚡ BTC 5s Signal below to start!',
+            'You now have full access to High/Low Spread AI signals.\n\n'
+            'Tap ⚡ Scan Spread Signal below to start!',
             reply_markup=_approved_menu(),
         )
     except Exception:

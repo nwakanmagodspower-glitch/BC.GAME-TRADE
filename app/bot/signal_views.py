@@ -4,6 +4,12 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.core.config import get_settings
 from app.integrations.bcgame import bcgame_adapter
+from app.integrations.detrade_spread import (
+    SUPPORTED_SPREAD_PAIRS,
+    format_price,
+    format_spread,
+    normalize_game_market,
+)
 from app.models.entities import Signal, SignalDirection, SignalStatus
 
 settings = get_settings()
@@ -11,201 +17,126 @@ settings = get_settings()
 
 def build_scan_prompt_keyboard() -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
-    if bcgame_adapter.updown_url:
-        rows.append([InlineKeyboardButton('🚀 Open BCGAME Up/Down', url=bcgame_adapter.updown_url)])
-    rows.append([InlineKeyboardButton('⚡ Scan Market', callback_data='menu:scan_now')])
+    if bcgame_adapter.spread_url:
+        rows.append([InlineKeyboardButton('🚀 Open High/Low Spread', url=bcgame_adapter.spread_url)])
+    rows.append([
+        InlineKeyboardButton('⚡ Scan Spread Signal', callback_data='menu:scan_now'),
+        InlineKeyboardButton('🪙 Switch Pair', callback_data='menu:pairs'),
+    ])
     return InlineKeyboardMarkup(rows)
 
 
 def build_signal_keyboard(direction: SignalDirection, signal_id: int | None = None) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
-    if settings.signal_mode.upper() == 'LIVE' and direction in {SignalDirection.UP, SignalDirection.DOWN} and bcgame_adapter.updown_url:
-        rows.append([InlineKeyboardButton('🚀 Open BCGAME Up/Down', url=bcgame_adapter.updown_url)])
-    rows.append([InlineKeyboardButton('⚡ Scan Market', callback_data='menu:scan_now')])
-    if direction in {SignalDirection.UP, SignalDirection.DOWN}:
-        rows.append([InlineKeyboardButton('🏆 Won Round (+1 Win)', callback_data=f'discipline:win:{signal_id or 0}')])
+    if settings.signal_mode.upper() == 'LIVE' and direction in {SignalDirection.UP, SignalDirection.DOWN} and bcgame_adapter.spread_url:
+        rows.append([InlineKeyboardButton('🚀 Open High/Low Spread', url=bcgame_adapter.spread_url)])
+    rows.append([
+        InlineKeyboardButton('⚡ Scan Again', callback_data='menu:scan_now'),
+        InlineKeyboardButton('🪙 Switch Pair', callback_data='menu:pairs'),
+    ])
     return InlineKeyboardMarkup(rows)
 
 
-def _room_label() -> str:
-    return 'All Rooms ($1–$50, $50–$100, $100–$200+)'
+def build_pair_selector_keyboard(current_pair: str | None = None) -> InlineKeyboardMarkup:
+    active = normalize_game_market(current_pair, default=settings.game_market)
+    rows: list[list[InlineKeyboardButton]] = []
+    for pair_key, spec in SUPPORTED_SPREAD_PAIRS.items():
+        prefix = '✅ ' if pair_key == active else '🪙 '
+        suffix = f' • {spec.badge}' if spec.badge else ''
+        rows.append([
+            InlineKeyboardButton(
+                f'{prefix}{spec.display_name}{suffix}',
+                callback_data=f'pair:select:{pair_key}',
+            )
+        ])
+    rows.append([InlineKeyboardButton('⚡ Scan Selected Pair Now', callback_data='menu:scan_now')])
+    return InlineKeyboardMarkup(rows)
 
 
-def format_scan_context() -> str:
-    room = _room_label()
+def format_scan_context(current_pair: str | None = None) -> str:
+    pair = normalize_game_market(current_pair, default=settings.game_market)
     return (
-        '⚡ BCGAME BTC/USD — 5 SECOND UP/DOWN\n\n'
-        '🎯 ALL STAKE ROOMS SUPPORTED:\n'
-        '• $1–$50\n'
-        '• $50–$100\n'
-        '• $100–$200+\n\n'
-        '💡 The signal works universally across all rooms (same BTC chart & round timing).\n\n'
-        '🎯 SIGNAL GUIDE:\n'
-        '• 🟢 UP — Clear upward move\n'
-        '• 🔴 DOWN — Clear downward move\n'
-        '• ⚪ NO TRADE — Flat market or sideways move (skip round)\n\n'
-        '1️⃣ Open BCGAME Up/Down and choose any room of your choice ($1–$50, $50–$100, $100–$200+).\n\n'
-        '2️⃣ Watch the round timer on BC.GAME.\n\n'
-        '3️⃣ Best Timing: Tap ⚡ BTC 5s Signal when the clock is dropping from 12 down to 8 seconds. This gives you a comfortable 5–7 seconds to switch to BC.Game and place your trade with zero rush.'
+        f'⚡ BCGAME HIGH/LOW SPREAD — {pair}\n\n'
+        '🎯 SUPPORTED CRYPTO PAIRS:\n'
+        '• 🏆 XRP/USD (15s / 30s — Tightest Spread Edge)\n'
+        '• ⚡ SOL/USD (15s / 30s — Fast Liquidity)\n'
+        '• ₿ BTC/USD (30s — Default Chart)\n'
+        '• 🐕 DOGE/USD (15s / 30s — Up to +120%)\n\n'
+        '🎯 HOW TO TRADE:\n'
+        '1️⃣ Open BC.GAME High/Low Spread and match your chart to your selected pair.\n'
+        '2️⃣ Tap ⚡ Scan Spread Signal anytime (unlimited concurrent trades allowed).\n'
+        '3️⃣ Select the exact Timer (e.g. 15s or 30s) shown on the signal and tap UP or DOWN immediately!'
     )
-
-
-def _entry_window_text(signal: Signal) -> str:
-    data = signal.features_snapshot or {}
-    round_meta = data.get('_bcgame_round') or {}
-    lines = []
-    if round_meta.get('source') == 'DETRADE_SYNC':
-        remaining = round_meta.get('remaining_seconds_at_scan')
-        if isinstance(remaining, (int, float)):
-            lines.append(f'⏱️ Entry window: ~{float(remaining):.1f}s remaining (Ideal: 12 down to 8)\n')
-    else:
-        lines.append('⏱️ Best Entry: Place trade when clock is dropping from 12 down to 8 seconds\n')
-    return ''.join(lines)
-
-
-REGIME_HUMAN_NAMES = {
-    'LAMINAR_THRUST': 'Strong Trend',
-    'MOMENTUM_EXPANSION': 'Fast Momentum',
-    'EXHAUSTION_TOP': 'Reversal Down',
-    'EXHAUSTION_BOTTOM': 'Reversal Up',
-    'BOUNDED_REBOUND': 'Support Bounce',
-    'MODERATE_LEAN': 'Steady Move',
-    'MICRO_CHOP': 'Flat Market',
-}
-
-
-def _human_regime_label(raw: str) -> str:
-    if not raw:
-        return 'Confirmed Move'
-    upper = raw.upper()
-    return REGIME_HUMAN_NAMES.get(upper, upper.replace('_', ' ').title())
-
-
-def _format_confidence_tag(decision: dict, direction: SignalDirection | None = None) -> str:
-    ai_pred = decision.get('ai_prediction')
-    quality = str(decision.get('quality', '')).upper()
-    dir_str = str(direction.value if hasattr(direction, 'value') else direction).upper() if direction else ''
-
-    if ai_pred and isinstance(ai_pred, dict):
-        raw_conf = ai_pred.get('confidence_pct')
-        # Guarantee authoritative confidence percentage on all approved signals
-        if raw_conf is None or raw_conf < 85:
-            conf = 95 if quality == 'STRONG' else 85
-        else:
-            conf = min(int(raw_conf), 100)
-
-        regime = ai_pred.get('ai_regime', '')
-
-        # Eliminate direction contradictions and neutral tags on actionable signals
-        if dir_str == 'UP' and ('Down' in _human_regime_label(regime) or regime in ('EXHAUSTION_TOP',)):
-            regime = 'MOMENTUM_EXPANSION'
-        elif dir_str == 'DOWN' and ('Up' in _human_regime_label(regime) or regime in ('EXHAUSTION_BOTTOM',)):
-            regime = 'MOMENTUM_EXPANSION'
-        elif regime in ('MICRO_CHOP', 'NEUTRAL'):
-            regime = 'MOMENTUM_EXPANSION'
-
-        human_regime = _human_regime_label(regime)
-        # Final safety check against any contradictory wording
-        if dir_str == 'UP' and 'Down' in human_regime:
-            human_regime = 'Strong Momentum'
-        elif dir_str == 'DOWN' and 'Up' in human_regime:
-            human_regime = 'Strong Momentum'
-
-        return f'{conf}% ({human_regime})'
-
-    bull = decision.get('bull_score', 0)
-    bear = decision.get('bear_score', 0)
-    peak = max(bull, bear)
-    if peak >= 7:
-        return '94% (Very High Confidence)'
-    elif peak >= 5:
-        return '85% (High Confidence)'
-    return '85% (Confirmed)'
 
 
 def format_signal(signal: Signal) -> str:
     mode = settings.signal_mode.upper()
     paper = '\n\n🧪 PAPER VALIDATION' if mode == 'PAPER' else ''
-    decision = (signal.features_snapshot or {}).get('_decision') or {}
-    room = _room_label()
-    reason_str = signal.status_reason or decision.get('reason', '')
+    data = signal.features_snapshot or {}
+    decision = data.get('_decision') or {}
+    spread_meta = data.get('_spread') or {}
+
+    pair = normalize_game_market(
+        signal.market or spread_meta.get('game_market'),
+        default=settings.game_market,
+    )
+    delay_s = signal.delay_seconds or decision.get('delay_seconds') or spread_meta.get('delay_seconds') or settings.default_expiry_seconds
+    spread_val = signal.spread_value if signal.spread_value is not None else (decision.get('spread') or spread_meta.get('spread_value'))
+    payout_pct = signal.payout_pct if signal.payout_pct is not None else (decision.get('payout_pct') or spread_meta.get('payout_pct') or 110.0)
+    entry_price = signal.reference_entry_price if signal.reference_entry_price is not None else (decision.get('entry_price') or spread_meta.get('entry_price'))
+    target_price = signal.target_price if signal.target_price is not None else (decision.get('target_price') or spread_meta.get('target_price'))
+
+    spread_str = format_spread(spread_val, pair)
+    reason_str = signal.status_reason or signal.decision_reason or decision.get('reason', '')
+    quality = str(decision.get('quality') or '')
 
     if signal.direction == SignalDirection.NO_TRADE or signal.status == SignalStatus.NO_TRADE:
-        bull = decision.get('bull_score', 0)
-        bear = decision.get('bear_score', 0)
-        quality = decision.get('quality', '')
-        lead_range = (signal.features_snapshot or {}).get('lead_range_dollars')
-        if lead_range is None:
-            lead_range = (signal.features_snapshot or {}).get('bar_5s_range')
-
-        if 'already started' in reason_str.lower():
+        if quality == 'SPREAD_TOO_WIDE' or 'spread' in reason_str.lower():
             return (
-                f'⚡ BCGAME BTC/USD — 5s • {room}\n\n'
-                '⚪ NO TRADE — Round Already Started\n\n'
-                '⏱️ Window: The round countdown has already reached 0:00\n'
-                '🎯 Action: 🛡️ Skip Round'
-                + paper
-            )
-
-        if 'trend conflict' in reason_str.lower() or 'macro' in reason_str.lower():
-            return (
-                f'⚡ BCGAME BTC/USD — 5s • {room}\n\n'
-                '⚪ NO TRADE — Trend Conflict\n\n'
-                '📊 Alignment: Short-term tick contradicts macro 1-minute trend\n'
-                '🎯 Action: 🛡️ Skip Round'
-                + paper
-            )
-
-        if 'chop detected' in reason_str.lower() or 'hold' in reason_str.lower() or quality == 'HOLD / CHOP DETECTED':
-            return (
-                f'⚡ BCGAME BTC/USD — 5s • {room}\n\n'
-                '⏸️ HOLD / CHOP DETECTED\n\n'
-                '🛡️ AI Capital Protection: Active\n'
-                '📊 Market Movement: Flat Sideways Chop\n'
-                '🎯 Action: 🛡️ Skip Round'
-                + paper
-            )
-
-        min_range = getattr(settings, 'detrade_min_5s_range_dollars', settings.signal_min_lead_range_dollars)
-        if quality == 'LOW_SPEED' or 'too narrow' in reason_str.lower() or 'neutral consolidation' in reason_str.lower() or (isinstance(lead_range, (int, float)) and 0.0 < lead_range < min_range):
-            return (
-                f'⚡ BCGAME BTC/USD — 5s • {room}\n\n'
-                '⚪ NO TRADE — Low Market Speed\n\n'
-                '📊 Market Movement: Flat Sideways Chop\n'
-                '🎯 Action: 🛡️ Skip Round'
+                f'⚡ BCGAME HIGH/LOW SPREAD — {pair}\n\n'
+                '⚪ NO TRADE — Spread Protection Active\n\n'
+                f'📏 Live Spread ({delay_s}s): {spread_str}\n'
+                '📊 Market Speed: Current movement is too small to clear the spread safely\n'
+                '🎯 Action: 🛡️ Skip & tap Scan again in ~10s'
                 + paper
             )
 
         return (
-            f'⚡ BCGAME BTC/USD — 5s • {room}\n\n'
-            '⚪ NO TRADE\n\n'
-            '🎯 Action: 🛡️ Skip Round'
+            f'⚡ BCGAME HIGH/LOW SPREAD — {pair}\n\n'
+            '⏸️ NO TRADE — Balanced Order Flow\n\n'
+            '🛡️ AI Capital Protection: Waiting for clean breakout momentum\n'
+            '🎯 Action: 🛡️ Skip & tap Scan again in ~10s'
             + paper
         )
 
     icon = '🟢' if signal.direction == SignalDirection.UP else '🔴'
-    quality = decision.get('quality', 'CONFIRMED')
-    if quality == 'VALID':
-        quality = 'CONFIRMED'
-    conf_tag = _format_confidence_tag(decision, direction=signal.direction)
-    entry_window = _entry_window_text(signal)
-    lead_range = (signal.features_snapshot or {}).get('lead_range_dollars')
-    if lead_range is None:
-        lead_range = (signal.features_snapshot or {}).get('bar_5s_range')
-    speed_line = ''
+    disp_quality = 'STRONG' if quality == 'STRONG' else 'CONFIRMED'
+    conf_pct = int(decision.get('confidence_pct') or signal.confidence or (92 if disp_quality == 'STRONG' else 86))
+    regime = str(decision.get('regime_label') or 'Order-Flow Breakout')
+    payout_val = float(payout_pct or 110.0)
+    total_mult = 1.0 + (payout_val / 100.0)
+
+    cmp_op = '≥' if signal.direction == SignalDirection.UP else '≤'
+    if entry_price is not None and target_price is None and spread_val is not None:
+        target_price = entry_price + spread_val if signal.direction == SignalDirection.UP else entry_price - spread_val
+
+    price_line = ''
+    if entry_price is not None and target_price is not None:
+        price_line = f'🎯 Entry Ref: {format_price(entry_price, pair)} → Target: {cmp_op} {format_price(target_price, pair)}\n'
 
     action = (
         'Recorded for PAPER validation only.'
         if mode == 'PAPER'
-        else f'🚀 Action: Select {signal.direction.value} on BC.GAME now!'
+        else f'🚀 Action: Select {delay_s}s and tap {signal.direction.value} on BC.GAME ({pair}) now!'
     )
+
     return (
-        f'⚡ BCGAME BTC/USD — 5s • {room}\n\n'
-        f'{icon} {signal.direction.value} SIGNAL\n\n'
-        f'🔥 Strength: {quality} • {conf_tag}\n'
-        + speed_line
-        + entry_window
-        + '\n'
+        f'⚡ BCGAME HIGH/LOW SPREAD — {pair}\n\n'
+        f'{icon} {signal.direction.value} SIGNAL • SELECT {delay_s}s (+{payout_val:.0f}%)\n\n'
+        f'⏱️ Timer: {delay_s}s  |  💰 Payout: +{payout_val:.0f}% ({total_mult:.2f}X)\n'
+        f'📏 Spread to Beat: {spread_str}\n'
+        + price_line
+        + f'🔥 Strength: {disp_quality} • {conf_pct}% ({regime})\n\n'
         + action
         + paper
     )

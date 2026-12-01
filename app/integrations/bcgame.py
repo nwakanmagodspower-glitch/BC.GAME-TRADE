@@ -9,17 +9,12 @@ settings = get_settings()
 
 @dataclass(frozen=True)
 class BCGameAdapter:
-    """Configuration boundary for BC.GAME-specific product routes.
-
-    V1 does not automate trade placement. This adapter keeps BC.GAME product
-    identity and destination URLs out of Telegram handlers and strategy logic so
-    route/API changes can be repaired in one integration layer.
-    """
+    """Configuration boundary for BC.GAME High Low Spread routes."""
 
     product: str
     registration_url: str | None
     deposit_url: str | None
-    updown_url: str | None
+    spread_url: str | None
 
     @classmethod
     def from_settings(cls) -> 'BCGameAdapter':
@@ -27,7 +22,7 @@ class BCGameAdapter:
             product=settings.default_product,
             registration_url=settings.bcgame_registration_url,
             deposit_url=settings.bcgame_deposit_url,
-            updown_url=settings.bcgame_updown_url,
+            spread_url=settings.bcgame_spread_url,
         )
 
 

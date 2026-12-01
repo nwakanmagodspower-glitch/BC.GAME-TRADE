@@ -49,18 +49,6 @@ class MarketDataCache:
             raise ValueError('market tick event_time is too far in the future')
         symbol = tick.symbol.upper()
         async with self._lock:
-            current_latest = self._latest.get(symbol)
-            if (
-                settings.detrade_use_synthetic_feed
-                and current_latest is not None
-                and current_latest.provider == 'DETRADE_SYNTHETIC'
-                and tick.provider != 'DETRADE_SYNTHETIC'
-            ):
-                age = (datetime.now(timezone.utc) - current_latest.event_time).total_seconds()
-                if 0 <= age <= settings.market_data_max_age_seconds:
-                    if tick.quantity > 0:
-                        self._trades[symbol].append(tick)
-                    return
             self._latest[symbol] = tick
             if tick.quantity > 0:
                 self._trades[symbol].append(tick)
@@ -158,6 +146,7 @@ class MarketDataService:
         self.connected = False
         self._book_ticker_task: asyncio.Task | None = None
         self._depth_task: asyncio.Task | None = None
+        self._extra_tasks: list[asyncio.Task] = []
         self.microstructure_cache = MicrostructureDataCache()
 
     async def bootstrap(self, symbol: str) -> None:
@@ -178,13 +167,6 @@ class MarketDataService:
         if self._task and not self._task.done():
             return
         self._stop.clear()
-        if settings.detrade_use_synthetic_feed:
-            # Pure DeTrade synthetic mode: ticks, depth, and round state are fed natively
-            self.connected = True
-            self.last_error = None
-            self.candle_last_error = None
-            return
-
         try:
             await self.bootstrap(symbol)
             self.last_error = None
@@ -198,9 +180,31 @@ class MarketDataService:
         self._book_ticker_task = asyncio.create_task(self._run_book_ticker(symbol), name=f'book-ticker-{symbol.lower()}')
         self._depth_task = asyncio.create_task(self._run_depth(symbol), name=f'depth-{symbol.lower()}')
 
+    async def start_multi(self, symbols: list[str] | tuple[str, ...]) -> None:
+        unique_syms = list(dict.fromkeys(s.upper() for s in symbols if s))
+        if not unique_syms:
+            return
+        await self.start(unique_syms[0])
+        for extra_sym in unique_syms[1:]:
+            asyncio.create_task(self._safe_bootstrap(extra_sym), name=f'bootstrap-{extra_sym.lower()}')
+            self._extra_tasks.extend([
+                asyncio.create_task(self._run_ticks(extra_sym), name=f'market-data-{extra_sym.lower()}'),
+                asyncio.create_task(self._run_candles(extra_sym), name=f'candle-cache-{extra_sym.lower()}'),
+                asyncio.create_task(self._run_book_ticker(extra_sym), name=f'book-ticker-{extra_sym.lower()}'),
+                asyncio.create_task(self._run_depth(extra_sym), name=f'depth-{extra_sym.lower()}'),
+            ])
+
+    async def _safe_bootstrap(self, symbol: str) -> None:
+        try:
+            await self.bootstrap(symbol)
+        except Exception:
+            pass
+
     async def stop(self) -> None:
         self._stop.set()
-        for task in (self._task, self._candle_task, self._book_ticker_task, self._depth_task):
+        all_tasks = [self._task, self._candle_task, self._book_ticker_task, self._depth_task, *self._extra_tasks]
+        self._extra_tasks.clear()
+        for task in all_tasks:
             if task:
                 task.cancel()
                 try:
@@ -394,15 +398,11 @@ class MicrostructureDataCache:
             depths = [d for d in self._depth_snapshots.get(sym, ()) if d.event_time <= now]
             trades = [t for t in self._trades.get(sym, ()) if t.event_time <= now]
             agg = self._bar_aggregators[sym]
-            bars_5s = tuple(agg.get_closed_bars(limit=60))
-            last_5s = agg.get_last_closed_bar()
+            bars_5s = tuple(agg.get_bars_with_forming(limit=60))
+            last_5s = bars_5s[-1] if bars_5s else agg.get_last_closed_bar()
             metrics_5s = agg.get_metrics()
 
         latest_book = books[-1] if books else None
-        if settings.detrade_use_synthetic_feed and books:
-            synthetic_books = [b for b in books if b.provider == 'DETRADE_SYNTHETIC']
-            if synthetic_books:
-                latest_book = synthetic_books[-1]
         latest_depth = depths[-1] if depths else None
 
         book_age = (now - latest_book.event_time).total_seconds() if latest_book else None
