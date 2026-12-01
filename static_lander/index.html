@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>BCGAME AI — 5-Second BTC Signals (VIP Access)</title>
+  <title>BCGAME AI — High/Low Spread Signals (VIP Access)</title>
   
   <!-- Meta / Social Sharing -->
-  <meta name="description" content="Access the institutional 5-Second Bitcoin Up/Down AI Signal Engine for BCGAME. 95%+ accuracy, zero subscription fees.">
-  <meta property="og:title" content="BCGAME AI — VIP 5-Second Signals">
-  <meta property="og:description" content="Institutional Microstructure Edge for 5-Second BTC Trading. Claim your free VIP trial now.">
+  <meta name="description" content="Real-time AI Breakout Scanner for BCGAME High/Low Spread (BTC, XRP, SOL & DOGE). +100% to +120% payouts, instant entry, zero subscription fees.">
+  <meta property="og:title" content="BCGAME AI — High/Low Spread VIP Signals">
+  <meta property="og:description" content="Binance Order-Book + 500ms Composite Index AI for BCGAME High/Low Spread (+100% to +120% payouts). Claim your free VIP trial now.">
   <meta property="og:type" content="website">
 
   <style>
@@ -43,7 +43,6 @@
       overflow-x: hidden;
     }
 
-    /* Ambient Background Glow */
     .glow-sphere {
       position: fixed;
       top: 10%;
@@ -68,7 +67,6 @@
       backdrop-filter: blur(12px);
     }
 
-    /* VIP Badge */
     .badge-bar {
       display: inline-flex;
       align-items: center;
@@ -115,7 +113,6 @@
       margin-bottom: 22px;
     }
 
-    /* Live Signal Demo Card */
     .signal-preview {
       background: #090e17;
       border: 1px solid #1e293b;
@@ -153,12 +150,11 @@
       background: rgba(0, 230, 118, 0.1);
       border: 1px dashed var(--accent-green);
       border-radius: 10px;
-      font-size: 1.05rem;
+      font-size: 1.02rem;
       font-weight: 800;
       color: var(--accent-green);
     }
 
-    /* Feature Pills */
     .feature-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -176,7 +172,6 @@
       color: #e2e8f0;
     }
 
-    /* Big Glowing CTA Button */
     .cta-button {
       display: flex;
       align-items: center;
@@ -223,11 +218,8 @@
   <!-- Dynamic Meta Pixel Injection -->
   <script>
     (function() {
-      // Extract query parameters
       const urlParams = new URLSearchParams(window.location.search);
       const pixelFromQuery = urlParams.get('pixel');
-      
-      // Default Pixel ID (User can replace with their Meta Pixel ID or pass in URL)
       const META_PIXEL_ID = pixelFromQuery || window.DEFAULT_PIXEL_ID || null;
 
       if (META_PIXEL_ID) {
@@ -242,7 +234,7 @@
         
         fbq('init', META_PIXEL_ID);
         fbq('track', 'PageView');
-        fbq('track', 'ViewContent', { content_name: 'BCGAME VIP Signal Pre-Lander' });
+        fbq('track', 'ViewContent', { content_name: 'BCGAME High/Low Spread VIP Pre-Lander' });
       }
     })();
   </script>
@@ -254,39 +246,43 @@
   <div class="container">
     <div class="badge-bar">
       <span class="pulse-dot"></span>
-      <span>🇳🇬 VIP TRADING TERMINAL</span>
+      <span>🇳🇬 VIP SPREAD TERMINAL</span>
     </div>
 
-    <h1>BCGAME 5-Second BTC Signals</h1>
+    <h1>BCGAME High/Low Spread AI</h1>
     <p class="subtext">
-      Automated institutional AI engine tracking micro-ticks before candles close. 100% Free VIP Access today.
+      Real-time AI tracking Binance Order Books &amp; DeTrade’s 500ms Composite Index to catch +100% to +120% Spread breakouts. 100% Free VIP Trial today.
     </p>
 
     <!-- Signal Live Demo Box -->
     <div class="signal-preview">
       <div class="signal-row">
-        <span class="signal-label">Market:</span>
-        <span class="signal-value">Bitcoin (BTC/USD) 5-Second</span>
+        <span class="signal-label">Supported Pairs:</span>
+        <span class="signal-value">XRP • BTC • SOL • DOGE</span>
+      </div>
+      <div class="signal-row">
+        <span class="signal-label">Timer &amp; Payout:</span>
+        <span class="signal-value">15s / 30s • +115% (2.15X)</span>
       </div>
       <div class="signal-row">
         <span class="signal-label">Engine Status:</span>
-        <span class="signal-value" style="color: var(--accent-green);">🟢 ONLINE (95%+ Edge)</span>
+        <span class="signal-value" style="color: var(--accent-green);">🟢 ONLINE (Spread Breakout AI)</span>
       </div>
       <div class="signal-call">
-        <span>⚡ PREDICTION: 🟢 UP (BUY)</span>
+        <span>⚡ SIGNAL: 🟢 UP • SELECT 30s (+115%)</span>
       </div>
     </div>
 
     <!-- Feature Grid -->
     <div class="feature-grid">
       <div class="feature-pill">🎯 ₦10k–₦50k/day Target</div>
-      <div class="feature-pill">⚡ 5s Micro-Momentum</div>
+      <div class="feature-pill">📈 +100%–120% Payouts</div>
       <div class="feature-pill">💰 100% Your Personal Funds</div>
       <div class="feature-pill">🚫 Zero Bot Subscriptions</div>
     </div>
 
     <!-- Main Telegram Deep Link CTA -->
-    <a id="telegram-cta" class="cta-button" href="https://t.me/bcgame_trade_bot?start=welcome">
+    <a id="telegram-cta" class="cta-button" href="https://t.me/ai_bcgame_win_bot?start=welcome">
       <span>🚀 Open VIP AI on Telegram</span>
     </a>
 
@@ -301,15 +297,11 @@
 
   <script>
     (function() {
-      // 1. Parse parameters
       const urlParams = new URLSearchParams(window.location.search);
       const fbclid = urlParams.get('fbclid');
       const customBot = urlParams.get('bot');
-      
-      // Bot username configuration
-      const botUsername = customBot || window.TELEGRAM_BOT_USERNAME || 'bcgame_trade_bot';
+      const botUsername = customBot || window.TELEGRAM_BOT_USERNAME || 'ai_bcgame_win_bot';
 
-      // 2. Build deep link target
       let targetUrl;
       if (fbclid && fbclid.trim().length > 0) {
         targetUrl = 'https://t.me/' + encodeURIComponent(botUsername) + '?start=fbclid_' + encodeURIComponent(fbclid.trim());
@@ -317,13 +309,11 @@
         targetUrl = 'https://t.me/' + encodeURIComponent(botUsername) + '?start=welcome';
       }
 
-      // 3. Update the CTA button href
       const ctaBtn = document.getElementById('telegram-cta');
       if (ctaBtn) {
         ctaBtn.href = targetUrl;
       }
 
-      // 4. Auto-redirect timer countdown
       let remainingSeconds = 2;
       const timerElement = document.getElementById('timer-val');
 
@@ -334,7 +324,6 @@
         }
         if (remainingSeconds <= 0) {
           clearInterval(countdownInterval);
-          // Redirect to Telegram
           window.location.href = targetUrl;
         }
       }, 1000);
@@ -342,4 +331,3 @@
   </script>
 </body>
 </html>
-

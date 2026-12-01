@@ -565,8 +565,7 @@ class DeTradeObserver:
                 force_refresh=self._force_credential_refresh
             )
             if credentials is None:
-                self.last_error = 'DeTrade authorization is not available yet (using public index + Binance).'
-                await self.notify_owner_token_alert('credentials_unavailable')
+                self.last_error = 'Public Composite Index + Binance feeds active (optional /set_token not set).'
                 await asyncio.sleep(min(backoff, 5.0))
                 backoff = min(backoff * 1.7, settings.detrade_reconnect_max_seconds)
                 continue

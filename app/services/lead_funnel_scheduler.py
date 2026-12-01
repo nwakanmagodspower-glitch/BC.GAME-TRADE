@@ -73,9 +73,9 @@ class LeadFunnelScheduler:
 
                 text = (
                     f"👋 Quick Reminder {first_name}!\n\n"
-                    "Your AI Scanner Terminal setup is almost complete.\n\n"
-                    "Step inside our official VIP community to see today's live results, watch real member withdrawal proofs, "
-                    "and claim your 100% Free VIP Trial today!"
+                    "Your High/Low Spread AI Scanner setup is almost complete.\n\n"
+                    "Step inside our official VIP community to see today's live +100% to +120% Spread payouts, "
+                    "watch real member withdrawal proofs, and claim your 100% Free VIP Trial today!"
                 )
                 try:
                     await bot.send_message(
@@ -107,8 +107,8 @@ class LeadFunnelScheduler:
                 first_name = user.first_name or "Trader"
                 text = (
                     f"⚡ Hey {first_name}!\n\n"
-                    "Your VIP terminal reservation is waiting! 🎯\n\n"
-                    "Select your starting deposit level and link your account to unlock your High/Low Spread AI signals.\n\n"
+                    "Your VIP Spread Terminal reservation is waiting! 🎯\n\n"
+                    "Select your starting deposit level and link your BCGAME account to unlock unlimited High/Low Spread AI signals (BTC, XRP, SOL & DOGE).\n\n"
                     "Tap /start anytime to continue where you left off!"
                 )
                 try:
@@ -137,7 +137,7 @@ class LeadFunnelScheduler:
                 first_name = user.first_name or "Trader"
                 text = (
                     f"⏳ VIP Terminal Update {first_name}!\n\n"
-                    "We have your BCGAME User ID on file. To finalize your VIP terminal activation, "
+                    "We have your BCGAME User ID on file. To finalize your High/Low Spread VIP activation, "
                     "please upload your deposit proof screenshot here!\n\n"
                     "💡 100% SECURE: Your deposit remains in your personal BCGAME account to trade with and withdraw to your bank anytime."
                 )

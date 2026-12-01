@@ -29,9 +29,9 @@ LOCKED_TERMINAL_TEXT = (
     'Before you risk a single kobo or touch the bot, step inside our official VIP community.\n\n'
     'Here is what is happening inside right now:\n'
     '• 💰 Live Results & Payouts — Real screenshots of daily winning trades, bank withdrawal alerts, and member testimonials.\n'
-    '• 📈 High/Low Spread Signals — High-conviction AI breakouts paying +100% to +120% per trade.\n'
-    '• 🎥 Live Video Demonstrations — Watch how members take High/Low Spread trades step-by-step.\n\n'
-    '👇 Tap below to step inside. Your AI Scanner Terminal will automatically activate the second you join!'
+    '• 📈 High/Low Spread Signals — AI breakouts across BTC, XRP, SOL & DOGE paying +100% to +120% in 15s–30s.\n'
+    '• 🎥 Step-by-Step Video Guides — Watch exactly how members select the Timer & Spread and place instant trades.\n\n'
+    '👇 Tap below to step inside. Your AI Spread Terminal will automatically unlock the second you join!'
 )
 
 
@@ -100,15 +100,15 @@ async def send_onboarding_welcome(bot, chat_id: int, user, db):
     text = (
         f'👋 Welcome {first_name}! 🇳🇬\n\n'
         '🤖 WHAT IS THIS SYSTEM?\n'
-        'This is an AI-powered breakout scanner built specifically for BCGAME’s High/Low Spread trading arena.\n\n'
-        '⚡ HOW IT WORKS:\n'
-        '1️⃣ The AI tracks real-time Binance order books & DeTrade’s 500ms Composite Index.\n'
-        '2️⃣ It identifies high-conviction breakouts (🟢 UP or 🔴 DOWN) that cleanly beat the live Spread.\n'
-        '3️⃣ You select the recommended timer (15s or 30s) on BCGAME and collect +100% to +120% profit!\n\n'
+        'This is an AI Breakout Scanner built specifically for BCGAME’s Crypto High/Low Spread arena (BTC, XRP, SOL & DOGE).\n\n'
+        '⚡ HOW HIGH/LOW SPREAD WORKS:\n'
+        '1️⃣ The AI tracks live Binance Order Books & DeTrade’s 500ms Composite Index.\n'
+        '2️⃣ When momentum is strong enough to clear the live Spread, it sends 🟢 UP or 🔴 DOWN with the exact Timer (15s or 30s).\n'
+        '3️⃣ Trades start the instant you tap (no waiting for rounds) and pay +100% to +120% profit when price breaks the Spread!\n\n'
         '💎 100% FREE VIP TRIAL:\n'
-        'Standard VIP access costs ₦50,000/month, but you can claim a 100% Free VIP Trial today.\n\n'
+        'Standard VIP access costs ₦50,000/month, but you can claim a 100% Free VIP Trial today with unlimited scans.\n\n'
         '💡 YOUR MONEY STAYS IN YOUR CONTROL:\n'
-        'You do NOT pay any bot subscription fees until you test and confirm its profitability for yourself. '
+        'You do NOT pay any bot subscription fees upfront. '
         'Your deposit remains 100% in your personal BCGAME account — trade with it and withdraw your profits to your Nigerian bank account anytime.\n\n'
         '━━━━━━━━━━━━━━━━━━━━━\n'
         '🎯 Step 1: What is your daily profit goal?'
@@ -163,19 +163,19 @@ async def _send_pair_selector(chat, db, user) -> None:
 async def _send_help(chat) -> None:
     await chat.send_message(
         'ℹ️ HOW IT WORKS — HIGH/LOW SPREAD\n\n'
-        '⚡ BCGAME CRYPTO HIGH/LOW SPREAD\n\n'
+        '⚡ BCGAME CRYPTO HIGH/LOW SPREAD GUIDE\n\n'
         '1️⃣ MATCH YOUR TRADING PAIR\n'
-        'Open BC.GAME High/Low Spread (bc.game/trading/spread). Default is BTC/USD, or tap 🪙 Switch Pair here to lock onto XRP/USD (Best Spread Edge), SOL/USD, or DOGE/USD.\n\n'
-        '2️⃣ SCAN ANYTIME (NO COUNTDOWN WAITING)\n'
-        'Tap ⚡ Scan Spread Signal whenever you are ready. High/Low Spread starts your trade the instant you click — and allows unlimited concurrent trades!\n\n'
-        '3️⃣ READ THE SIGNAL CARD\n'
-        '🟢 UP — Price expected to rise & break above Start + Spread\n'
-        '🔴 DOWN — Price expected to fall & break below Start − Spread\n'
-        '⚪ NO TRADE — Movement too small to clear the live Spread safely (skip & scan again)\n\n'
-        '4️⃣ PLACE THE TRADE\n'
-        'Select the exact Timer shown on the signal (e.g. 15s or 30s) on BC.GAME, enter your stake, and tap UP or DOWN immediately.\n\n'
-        '5️⃣ PAYOUT RULE\n'
-        'When your trend is right AND price breaks past the Spread at expiry, you win +100% to +120% profit!'
+        'Open BC.GAME High/Low Spread (bc.game/trading/spread). Default is BTC/USD, or tap 🪙 Switch Pair here to lock onto XRP/USD (Tightest Spread Edge), SOL/USD, or DOGE/USD.\n\n'
+        '2️⃣ SCAN ANYTIME — UNLIMITED TRADES\n'
+        'Tap ⚡ Scan Spread Signal whenever you are ready. Every trade starts the exact moment you click on BC.GAME, and you can run multiple trades with zero cooldown!\n\n'
+        '3️⃣ READ YOUR SIGNAL CARD\n'
+        '• 🟢 UP — Price expected to rise & finish at or above Start Price + Spread\n'
+        '• 🔴 DOWN — Price expected to fall & finish at or below Start Price − Spread\n'
+        '• ⚪ / ⏸️ NO TRADE — Spread is too wide for current speed, or buyers/sellers are balanced (skip & scan again in ~10s)\n\n'
+        '4️⃣ PLACE THE TRADE ON BC.GAME\n'
+        'Select the exact Timer shown on the signal (15s or 30s), enter your stake, and tap UP or DOWN immediately.\n\n'
+        '5️⃣ DUAL WIN RULE (+100% TO +120%)\n'
+        'You win full profit when (1) the trend matches your direction AND (2) price movement breaks through the Spread when your timer expires!'
     )
 
 
@@ -258,8 +258,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             welcome_text = (
                 '⚡ BCGAME HIGH/LOW SPREAD — VIP ACCESS\n\n'
                 f'👋 Welcome {tg_user.first_name or "Trader"}!\n'
-                f'🎯 Locked Pair: {active_pair}\n'
-                '✅ Access active! Tap Scan anytime or use 🪙 Switch Pair to change coins.'
+                f'✅ Access active! 🎯 Active Pair: {active_pair}\n\n'
+                '🚀 Quick Trade Steps:\n'
+                f'1️⃣ Open BC.GAME High/Low Spread & select {active_pair} (or tap 🪙 Switch Pair).\n'
+                '2️⃣ Tap ⚡ Scan Spread Signal anytime (instant entry, unlimited trades).\n'
+                '3️⃣ Match the signal Timer (15s or 30s) and tap UP or DOWN!'
             )
             await update.effective_chat.send_message(welcome_text, reply_markup=_approved_menu())
             return
@@ -338,24 +341,24 @@ TIER_INFO = {
     'starter': {
         'name': '🥉 Starter (₦5,000 – ₦15,000)',
         'amount': '₦5,000 – ₦15,000',
-        'trial': '7 Days',
-        'scans': '3 to 4 Scans Daily',
+        'trial': '7 Days Free VIP',
+        'scans': 'Unlimited Spread Scans (BTC, XRP, SOL & DOGE)',
         'daily_profit': '₦6,000 – ₦12,000+',
         'trial_profit': '₦40,000 – ₦80,000+',
     },
     'pro': {
         'name': '🥈 Pro (₦15,000 – ₦35,000)',
         'amount': '₦15,000 – ₦35,000',
-        'trial': '14 Days',
-        'scans': '5 to 8 Scans Daily',
+        'trial': '14 Days Free VIP',
+        'scans': 'Unlimited Spread Scans (BTC, XRP, SOL & DOGE)',
         'daily_profit': '₦15,000 – ₦30,000+',
         'trial_profit': '₦150,000 – ₦300,000+',
     },
     'vip': {
         'name': '🥇 VIP (₦35,000 – ₦100,000+)',
         'amount': '₦35,000 – ₦100,000+',
-        'trial': '30 Days',
-        'scans': 'Unlimited Scans Daily',
+        'trial': '30 Days Free VIP',
+        'scans': 'Unlimited Spread Scans (BTC, XRP, SOL & DOGE)',
         'daily_profit': '₦40,000 – ₦80,000+',
         'trial_profit': '₦500,000+',
     },
@@ -414,9 +417,9 @@ async def _send_deposit_step(update: Update, tier_key: str | None = None, edit: 
         markup = InlineKeyboardMarkup(keyboard)
     else:
         text = (
-            '💳 Step 3: Choose your starting deposit level:\n\n'
-            'Select the amount you want to start with to fund your BCGAME account, activate your trial signals, and start profiting today:\n\n'
-            '🔒 100% Secure: We never ask for passwords or account access. Your deposit stays in your wallet for trading and withdrawals.'
+            '💳 Step 3: Choose your starting trading balance:\n\n'
+            'Select the amount you want to fund in your personal BCGAME account to unlock your High/Low Spread AI signals (+100% to +120% payouts):\n\n'
+            '🔒 100% Secure: We never ask for passwords or account access. Your deposit stays in your BCGAME wallet for trading and bank withdrawals.'
         )
         markup = _deposit_tiers_keyboard()
 
@@ -451,6 +454,7 @@ async def onboarding_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             await query.answer()
             await query.edit_message_text(
                 f'🎯 Target Set: {chosen_goal}\n\n'
+                '💡 Every signal gives you the exact Coin, Timer (15s or 30s), Spread, and UP/DOWN direction — even complete beginners can follow in seconds.\n\n'
                 '📊 Step 2: What is your trading experience level?',
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton('🟢 Beginner', callback_data=f'onboard:exp:beg:{goal_key}')],
@@ -463,9 +467,9 @@ async def onboarding_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         if query.data.startswith('onboard:exp:'):
             await query.answer()
             text = (
-                '💳 Step 3: Choose your starting deposit level:\n\n'
-                'Select the amount you want to start with to fund your BCGAME account, activate your trial signals, and start profiting today:\n\n'
-                '🔒 100% Secure: We never ask for passwords or account access. Your deposit stays in your wallet for trading and withdrawals.'
+                '💳 Step 3: Choose your starting trading balance:\n\n'
+                'Select the amount you want to fund in your personal BCGAME account to unlock your High/Low Spread AI signals (+100% to +120% payouts):\n\n'
+                '🔒 100% Secure: We never ask for passwords or account access. Your deposit stays in your BCGAME wallet for trading and bank withdrawals.'
             )
             await query.edit_message_text(text, reply_markup=_deposit_tiers_keyboard())
             return
@@ -567,7 +571,7 @@ async def photo_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if user.onboarding_step == OnboardingStep.PROFILE_PROOF:
             service.set_profile_proof(user, file_id)
             request = service.current_request(user)
-            deposit_prompt = f' ({request.admin_note})' if request.admin_note else ' of ₦15,000 or more'
+            deposit_prompt = f' ({request.admin_note})' if request.admin_note else ' of ₦5,000 or more'
             await update.message.reply_text(
                 '✅ PROFILE SCREENSHOT RECEIVED 📸\n\n'
                 '5️⃣ DEPOSIT PROOF 🧾\n\n'
@@ -625,7 +629,16 @@ async def admin_review_callback(update: Update, context: ContextTypes.DEFAULT_TY
             elif 'Pro' in request.admin_note or '15,000' in request.admin_note:
                 amount = 25000.0
         await meta_capi_service.send_purchase_event(user, amount_ngn=amount, tier_name=request.admin_note)
-        await context.bot.send_message(user.telegram_user_id, '✅ VERIFICATION APPROVED\n\nYour High/Low Spread AI signal access is now active. Tap ⚡ Scan Spread Signal below to begin!', reply_markup=_approved_menu())
+        await context.bot.send_message(
+            user.telegram_user_id,
+            '🎉 VERIFICATION APPROVED — VIP SPREAD ACCESS ACTIVE!\n\n'
+            'Your BCGAME High/Low Spread AI terminal is now unlocked.\n\n'
+            '🚀 How to take your first trade:\n'
+            '1️⃣ Open BC.GAME High/Low Spread (https://bc.game/trading/spread).\n'
+            '2️⃣ Default coin is BTC/USD — or tap 🪙 Switch Pair for XRP/USD (Tightest Spread Edge), SOL/USD, or DOGE/USD.\n'
+            '3️⃣ Tap ⚡ Scan Spread Signal below, select the exact Timer shown (15s or 30s), and tap UP or DOWN!',
+            reply_markup=_approved_menu(),
+        )
         await query.message.reply_text(f'✅ Request #{request.id} approved.')
     elif action == 'resubmit':
         await context.bot.send_message(user.telegram_user_id, '🔄 NEW EVIDENCE NEEDED\n\nPlease send your BCGAME User ID again to start a fresh verification packet.')
@@ -707,7 +720,7 @@ async def channel_gate_callback(update: Update, context: ContextTypes.DEFAULT_TY
     is_member = await check_channel_membership(getattr(context, 'bot', None), query.from_user.id)
     if not is_member:
         await query.answer(
-            '❌ You have not joined the channel yet. Please tap "Join Official Channel" above, join, then tap verify!',
+            '❌ You have not joined yet. Please tap "📢 Enter Official VIP Community" above, join, then tap verify!',
             show_alert=True,
         )
         return
@@ -719,11 +732,13 @@ async def channel_gate_callback(update: Update, context: ContextTypes.DEFAULT_TY
             service.set_funnel_step(user, '2_CHANNEL_JOINED')
             await meta_capi_service.send_lead_event(user)
         if user.status == UserStatus.APPROVED:
+            active_pair = UserSignalService(db).get_user_pair(user)
             is_admin = bool(settings.owner_telegram_id and query.from_user.id == settings.owner_telegram_id)
             await query.edit_message_text(
-                '⚡ BCGAME AI SIGNALS — VIP ACCESS\n\n'
+                '⚡ BCGAME HIGH/LOW SPREAD — VIP ACCESS\n\n'
                 f'👋 Welcome back {query.from_user.first_name or "Trader"}!\n'
-                '✅ Access active! Choose what you want to do below.',
+                f'🎯 Active Pair: {active_pair}\n'
+                '✅ Access active! Tap ⚡ Scan Spread Signal anytime or use 🪙 Switch Pair to change coins.',
                 reply_markup=_approved_menu(is_admin=is_admin),
             )
             return
@@ -796,7 +811,7 @@ async def session_discipline_callback(update: Update, context: ContextTypes.DEFA
                 await query.message.reply_text(
                     '🏆 3 CONSECUTIVE WINS ACHIEVED! 🔥🔥🔥\n\n'
                     'Outstanding trading session! You hit 3 wins in a row.\n\n'
-                    'Your terminal remains 100% unlocked — tap ⚡ Scan Market anytime for your next round!'
+                    'Your terminal remains 100% unlocked — tap ⚡ Scan Spread Signal anytime for your next trade!'
                 )
         else:
             db.commit()

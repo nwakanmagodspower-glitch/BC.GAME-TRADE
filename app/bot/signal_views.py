@@ -97,7 +97,8 @@ def format_signal(signal: Signal) -> str:
                 '⚪ NO TRADE — Spread Protection Active\n\n'
                 f'📏 Live Spread ({delay_s}s): {spread_str}\n'
                 '📊 Market Speed: Current movement is too small to clear the spread safely\n'
-                '🎯 Action: 🛡️ Skip & tap Scan again in ~10s'
+                '🎯 Action: 🛡️ Skip & tap Scan again in ~10s\n'
+                '💡 Tip: You can also tap 🪙 Switch Pair to check XRP/USD or SOL/USD'
                 + paper
             )
 
@@ -105,7 +106,8 @@ def format_signal(signal: Signal) -> str:
             f'⚡ BCGAME HIGH/LOW SPREAD — {pair}\n\n'
             '⏸️ NO TRADE — Balanced Order Flow\n\n'
             '🛡️ AI Capital Protection: Waiting for clean breakout momentum\n'
-            '🎯 Action: 🛡️ Skip & tap Scan again in ~10s'
+            '🎯 Action: 🛡️ Skip & tap Scan again in ~10s\n'
+            '💡 Tip: Tap ⚡ Scan Again shortly or switch coins via 🪙 Switch Pair'
             + paper
         )
 

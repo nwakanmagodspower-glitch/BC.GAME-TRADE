@@ -8,7 +8,7 @@ import logging
 from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from sqlalchemy import text
 from telegram import Update
 
@@ -245,14 +245,19 @@ _STATIC_LANDER_INDEX = Path(__file__).resolve().parent.parent / 'static_lander' 
 @app.get('/bridge.html')
 async def lander_page():
     if _STATIC_LANDER_INDEX.is_file():
-        return FileResponse(_STATIC_LANDER_INDEX, media_type='text/html')
+        html = _STATIC_LANDER_INDEX.read_text(encoding='utf-8')
+        bot_user = json.dumps(settings.telegram_bot_username or 'ai_bcgame_win_bot')
+        pixel_id = json.dumps(settings.meta_pixel_id or None)
+        inject = f'<script>window.TELEGRAM_BOT_USERNAME={bot_user};window.DEFAULT_PIXEL_ID={pixel_id};</script>'
+        html = html.replace('<head>', f'<head>\n  {inject}', 1)
+        return HTMLResponse(content=html)
     return RedirectResponse(url='/lander')
 
 
 @app.get('/bridge')
 @app.get('/lander')
 async def bridge_redirect(fbclid: str | None = None, bot: str | None = None):
-    bot_username = bot or settings.telegram_bot_username or 'bcgame_trade_bot'
+    bot_username = bot or settings.telegram_bot_username or 'ai_bcgame_win_bot'
     if fbclid and fbclid.strip():
         target = f'https://t.me/{bot_username}?start=fbclid_{fbclid.strip()}'
     else:

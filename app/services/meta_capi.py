@@ -84,7 +84,7 @@ class MetaCAPIService:
         if fbc:
             user_data['fbc'] = fbc
 
-        source_url = event_source_url or settings.bridge_url or 'https://t.me/bcgame_trade_bot'
+        source_url = event_source_url or settings.bridge_url or f'https://t.me/{settings.telegram_bot_username or "ai_bcgame_win_bot"}'
 
         event_payload: dict[str, Any] = {
             'event_name': event_name,
@@ -142,7 +142,7 @@ class MetaCAPIService:
         return await self.send_event(
             event_name='Lead',
             user=user,
-            custom_data={'content_name': 'VIP AI Signal Registration Pass'},
+            custom_data={'content_name': 'VIP High/Low Spread AI Registration Pass'},
             event_id=f'lead_{user.telegram_user_id}',
             event_source_url=event_source_url,
         )
