@@ -140,10 +140,25 @@ def format_signal(signal: Signal) -> str:
 
     icon = '🟢' if signal.direction == SignalDirection.UP else '🔴'
     disp_quality = 'STRONG' if quality == 'STRONG' else 'CONFIRMED'
-    conf_pct = int(decision.get('confidence_pct') or signal.confidence or (92 if disp_quality == 'STRONG' else 86))
     regime = str(decision.get('regime_label') or 'Order-Book Launch')
     payout_val = float(payout_pct or 110.0)
     total_mult = 1.0 + (payout_val / 100.0)
+
+    move_ratio = decision.get('move_to_spread_ratio') or engine_meta.get('move_to_spread_ratio')
+    if spread_val is not None and entry_price is not None and entry_price > 0:
+        spread_bps = float(spread_val) / float(entry_price) * 10000.0
+        if move_ratio is not None and float(move_ratio) > 0:
+            spread_line = f'📏 Spread to Beat: {spread_str} ({spread_bps:.2f} bps • Speed {float(move_ratio):.1f}×)\n'
+        else:
+            spread_line = f'📏 Spread to Beat: {spread_str} ({spread_bps:.2f} bps)\n'
+    else:
+        spread_line = f'📏 Spread to Beat: {spread_str}\n'
+
+    ev_val = decision.get('expected_value')
+    if ev_val is not None and float(ev_val) > 0:
+        setup_line = f'🔥 Setup: {disp_quality} • {regime} (Est. Edge +{float(ev_val)*100:.0f}% EV)\n\n'
+    else:
+        setup_line = f'🔥 Setup: {disp_quality} • {regime}\n\n'
 
     cmp_op = '≥' if signal.direction == SignalDirection.UP else '≤'
     if entry_price is not None and target_price is None and spread_val is not None:
@@ -191,9 +206,9 @@ def format_signal(signal: Signal) -> str:
         f'{icon} {signal.direction.value} SIGNAL • SELECT {delay_s}s (+{payout_val:.0f}%)\n\n'
         + entry_time_line
         + f'⏱️ Timer: {delay_s}s  |  💰 Payout: +{payout_val:.0f}% ({total_mult:.2f}X)\n'
-        f'📏 Spread to Beat: {spread_str}\n'
+        + spread_line
         + price_line
-        + f'🔥 Strength: {disp_quality} • {conf_pct}% ({regime})\n\n'
+        + setup_line
         + action
         + paper
     )

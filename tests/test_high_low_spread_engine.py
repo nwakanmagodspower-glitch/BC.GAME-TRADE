@@ -550,6 +550,12 @@ def test_falling_knife_blocked_and_dynamic_entry_window_scales_by_timer_and_regi
     assert dec_fade_top.selected_option.delay_seconds == 30
     assert dec_fade_top.entry_window_seconds == 5
 
+    # Slow grind at 60s range top (delta_5s_bps = +0.6 < 3.0) must NOT blindly fade!
+    vol_slow_grind = SpreadFeatures(
+        **{**vol_range_top_fade.to_dict(), 'delta_5s_bps': 0.6, 'delta_15s_bps': 2.0, 'delta_30s_bps': 3.0}
+    )
+    assert evaluate_spread_signal(vol_slow_grind, options=vol_opts).direction == SignalDirection.NO_TRADE
+
     vol_clean_low_launch = SpreadFeatures(
         **{
             **vol_chase_top.to_dict(),
@@ -561,6 +567,12 @@ def test_falling_knife_blocked_and_dynamic_entry_window_scales_by_timer_and_regi
     assert dec_vol.direction == SignalDirection.UP
     assert dec_vol.selected_option is not None
     assert dec_vol.selected_option.delay_seconds == 30
+
+    # B-Book extreme crowd-skew defense: marginal UP launch into an 88% UP crowd is penalized
+    crowded_launch = SpreadFeatures(
+        **{**vol_clean_low_launch.to_dict(), 'obi_l5': 0.46, 'tfi_5s': 0.36, 'tfi_2s': 0.10, 'relative_lead_bps': 0.0, 'crowd_up_ratio': 88.0}
+    )
+    assert evaluate_spread_signal(crowded_launch, options=vol_opts).direction == SignalDirection.NO_TRADE
 
 
 @pytest.mark.asyncio

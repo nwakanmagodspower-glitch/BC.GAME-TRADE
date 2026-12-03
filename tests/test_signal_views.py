@@ -68,6 +68,8 @@ def test_spread_signal_displays_pair_timer_spread_target_and_payout(monkeypatch)
     assert '🕒 Entry Time:' in text
     assert 'WAT (Enter within 4s' in text
     assert 'Spread to Beat: 0.00006' in text
+    assert '🔥 Setup: STRONG • Order-Flow Breakout' in text
+    assert '91%' not in text
     assert '≥ $0.96156' in text
     assert 'Select 30s and tap UP on BC.GAME (XRP/USD) now!' in text
     assert 'Up/Down' not in text
