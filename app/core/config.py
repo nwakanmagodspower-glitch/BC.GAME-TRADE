@@ -65,7 +65,9 @@ class Settings(BaseSettings):
     # High Low Spread Anti-Chase Order-Book & Exhaustion Reversal thresholds
     signal_min_score: int = 4
     signal_min_margin: int = 2
-    spread_min_move_ratio: float = 1.35
+    spread_min_move_ratio: float = 1.20
+    signal_watch_max_seconds: float = 10.0
+    signal_watch_poll_seconds: float = 0.5
     display_timezone_offset_hours: int = 1
     display_timezone_label: str = 'WAT'
     signal_trade_flow_lookback_seconds: int = 15

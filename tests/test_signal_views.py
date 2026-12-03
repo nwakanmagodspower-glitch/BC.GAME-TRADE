@@ -130,6 +130,13 @@ def test_dynamic_entry_window_and_hot_pairs_hint(monkeypatch):
     txt_nt = signal_views.format_signal(sig_nt)
     assert '🔥 Active Setup Now: XRP/USD, SOL/USD — tap 🪙 Switch Pair!' in txt_nt
 
+    kb_nt = signal_views.build_signal_keyboard(SignalDirection.NO_TRADE, hot_pairs=['XRP/USD', 'SOL/USD'])
+    texts = button_texts(kb_nt)
+    assert '🔥 Switch & Scan XRP/USD' in texts
+    assert '🔥 Switch & Scan SOL/USD' in texts
+    callbacks = [btn.callback_data for row in kb_nt.inline_keyboard for btn in row]
+    assert 'pair:scan:XRP/USD' in callbacks
+
 
 def test_no_trade_spread_protection_message():
     signal = Signal(

@@ -129,3 +129,33 @@ async def test_user_pair_selection_persists_and_routes_scans_to_selected_pair(mo
             svc.set_user_pair(user, 'ETH/USD')
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_watch_window_catches_breakout_trigger_after_initial_no_trade(monkeypatch):
+    db, user = approved_session()
+    monkeypatch.setattr(user_signals.settings, 'signal_mode', 'LIVE')
+    monkeypatch.setattr(user_signals.settings, 'signals_enabled', True)
+    monkeypatch.setattr(user_signals.settings, 'signal_user_cooldown_seconds', 0.0)
+    monkeypatch.setattr(user_signals.settings, 'signal_watch_poll_seconds', 0.30)
+
+    calls = 0
+
+    async def fake_scan(pair):
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            return _live_intelligence(pair, SignalDirection.NO_TRADE)
+        return _live_intelligence(pair, SignalDirection.UP)
+
+    monkeypatch.setattr(user_signals.signal_intelligence_service, 'scan', fake_scan)
+
+    try:
+        svc = UserSignalService(db)
+        res = await svc.request_scan(user.id, watch_seconds=2.0)
+        assert res.available is True
+        assert res.signal is not None
+        assert res.signal.direction == SignalDirection.UP
+        assert calls == 3
+    finally:
+        db.close()

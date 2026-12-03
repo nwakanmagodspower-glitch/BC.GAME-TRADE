@@ -28,10 +28,22 @@ def build_scan_prompt_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-def build_signal_keyboard(direction: SignalDirection, signal_id: int | None = None) -> InlineKeyboardMarkup:
+def build_signal_keyboard(
+    direction: SignalDirection,
+    signal_id: int | None = None,
+    hot_pairs: list[str] | None = None,
+) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     if settings.signal_mode.upper() == 'LIVE' and direction in {SignalDirection.UP, SignalDirection.DOWN} and bcgame_adapter.spread_url:
         rows.append([InlineKeyboardButton('🚀 Open High/Low Spread', url=bcgame_adapter.spread_url)])
+    elif direction == SignalDirection.NO_TRADE and hot_pairs:
+        hot_buttons = [
+            InlineKeyboardButton(f'🔥 Switch & Scan {p}', callback_data=f'pair:scan:{p}')
+            for p in hot_pairs[:2]
+            if p in SUPPORTED_SPREAD_PAIRS
+        ]
+        if hot_buttons:
+            rows.append(hot_buttons)
     rows.append([
         InlineKeyboardButton('⚡ Scan Again', callback_data='menu:scan_now'),
         InlineKeyboardButton('🪙 Switch Pair', callback_data='menu:pairs'),

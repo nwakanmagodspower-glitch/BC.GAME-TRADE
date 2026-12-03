@@ -121,6 +121,26 @@ async def test_pair_select_callback_locks_user_pair(monkeypatch):
     query.edit_message_text.assert_called_once()
     assert 'SOL/USD' in query.edit_message_text.call_args[0][0]
 
+    # 1-tap 'pair:scan:XRP/USD' locks pair to XRP/USD and launches live scan immediately
+    scanned = []
+
+    async def fake_run_scan(chat, db, user, *, switched_pair=None):
+        scanned.append((user.telegram_user_id, switched_pair))
+
+    monkeypatch.setattr(handlers, '_run_signal_scan', fake_run_scan)
+    scan_query = SimpleNamespace(
+        from_user=SimpleNamespace(id=321, username='trader', first_name='Trader'),
+        data='pair:scan:XRP/USD',
+        message=SimpleNamespace(chat=SimpleNamespace()),
+        answer=AsyncMock(),
+        edit_message_text=AsyncMock(),
+    )
+    await handlers.pair_select_callback(SimpleNamespace(callback_query=scan_query), SimpleNamespace())
+    with Session() as db:
+        saved = db.query(User).filter_by(telegram_user_id=321).one()
+        assert saved.preferred_pair == 'XRP/USD'
+    assert scanned == [(321, 'XRP/USD')]
+
 
 @pytest.mark.asyncio
 async def test_spread_status_owner_command_outputs_live_pair_matrix(monkeypatch):

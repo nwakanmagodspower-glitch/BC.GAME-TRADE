@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import time
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.integrations.detrade_spread import SUPPORTED_SPREAD_PAIRS, normalize_game_market
-from app.models.entities import Signal, User, UserStatus
+from app.models.entities import Signal, SignalDirection, User, UserStatus
 from app.services.admin_ops import AdminOpsService
 from app.services.signal_intelligence import signal_intelligence_service
 from app.services.signal_records import SignalRecordService
@@ -50,7 +52,13 @@ class UserSignalService:
         self.db.refresh(user)
         return cleaned
 
-    async def request_scan(self, user_id: int, pair_override: str | None = None) -> UserSignalResult:
+    async def request_scan(
+        self,
+        user_id: int,
+        pair_override: str | None = None,
+        *,
+        watch_seconds: float = 0.0,
+    ) -> UserSignalResult:
         if settings.signal_mode.upper() != 'LIVE':
             return UserSignalResult(None, False, 'Signals are in PAPER validation mode and are not actionable.')
 
@@ -80,6 +88,26 @@ class UserSignalService:
         self.db.rollback()
 
         intelligence = await signal_intelligence_service.scan(target_pair)
+        if (
+            watch_seconds > 0.0
+            and intelligence.service_available
+            and intelligence.direction == SignalDirection.NO_TRADE
+            and intelligence.quality != 'UNAVAILABLE'
+        ):
+            poll_s = max(0.30, float(settings.signal_watch_poll_seconds))
+            deadline = time.monotonic() + min(15.0, float(watch_seconds))
+            while time.monotonic() < deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.05:
+                    break
+                await asyncio.sleep(min(poll_s, remaining))
+                candidate = await signal_intelligence_service.scan(target_pair)
+                if not candidate.service_available:
+                    break
+                intelligence = candidate
+                if candidate.direction in {SignalDirection.UP, SignalDirection.DOWN} or candidate.quality == 'UNAVAILABLE':
+                    break
+
         if not intelligence.service_available:
             return UserSignalResult(
                 None,

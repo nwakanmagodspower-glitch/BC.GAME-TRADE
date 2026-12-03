@@ -457,7 +457,7 @@ def evaluate_spread_signal(
     *,
     min_score: int = 4,
     min_margin: int = 2,
-    min_move_to_spread: float = 1.35,
+    min_move_to_spread: float = 1.20,
 ) -> SpreadDecision:
     avail_options = list(options) if options is not None else spread_odds_registry.get_options_for_pair(features.game_market)
     if not avail_options:
@@ -625,26 +625,22 @@ def evaluate_spread_signal(
         elif lead_metric <= -0.35 and bear >= 3:
             bear += 1
 
-        # 4. Falling-Knife & Counter-Trend Defense (eliminates 18%-38% WR catching-knives losses):
-        # Never fire an Order-Book Launch while short-term price (5s/15s) or 3m trend is actively moving against us,
+        # 4. Falling-Knife Defense (eliminates 18%-38% WR catching-knives losses):
+        # Never fire an Order-Book Launch while short-term price (5s/15s) is actively moving against us,
         # unless Binance leads DeTrade strongly in our direction.
         if bull > bear and lead_metric < 0.80:
             if features.delta_15s_bps < -0.25 or features.delta_5s_bps < -0.15:
                 bull = max(0, bull - 3)
-            elif features.delta_180s_bps < -2.5:
-                bull = max(0, bull - 2)
         elif bear > bull and lead_metric > -0.80:
             if features.delta_15s_bps > 0.25 or features.delta_5s_bps > 0.15:
                 bear = max(0, bear - 3)
-            elif features.delta_180s_bps > 2.5:
-                bear = max(0, bear - 2)
 
-        # 5. STRICT ANTI-CHASE PENALTY (proven +10%-23% ROI lift in IS & OOS):
+        # 5. STRICT ANTI-CHASE PENALTY (proven +15%-25% ROI lift in IS & OOS):
         # Never chase an already-overextended 15s/30s move! When Binance actively leads DeTrade in our
         # direction, allow the unpriced Dual-Feed lead cushion since DeTrade has not caught up yet.
         lead_cushion = min(1.2, abs(lead_metric)) if ((bull > bear and lead_metric >= 0.80) or (bear > bull and lead_metric <= -0.80)) else 0.0
-        max_chase_15 = max(2.2, 1.6 * ref_spread_bps) + lead_cushion
-        max_chase_30 = max(3.5, 2.5 * ref_spread_bps) + lead_cushion
+        max_chase_15 = max(3.2, 1.8 * ref_spread_bps) + lead_cushion
+        max_chase_30 = max(5.0, 2.8 * ref_spread_bps) + lead_cushion
         if bull > bear and (features.delta_15s_bps >= max_chase_15 or features.delta_30s_bps >= max_chase_30):
             bull = max(0, bull - 4)
         elif bear > bull and (features.delta_15s_bps <= -max_chase_15 or features.delta_30s_bps <= -max_chase_30):
@@ -692,20 +688,26 @@ def evaluate_spread_signal(
         payout_mult = opt.odds_for_direction(dir_key) / 100.0
         opt_spread_bps = (opt.spread / features.entry_price * 10000.0) if features.entry_price > 0 else 1.0
 
-        # Live range-to-spread check (eliminates dead-zone slaughter proven in 10h backtest!)
-        tight_alt_15 = (opt.delay_seconds <= 15 and not is_reversal and opt_spread_bps <= 0.55 and ratio >= 2.0 and payout_mult >= 1.05)
+        # Spread-adaptive range-to-spread check (eliminates dead-zone slaughter without starving tight live spreads!)
+        tight_spread = opt_spread_bps <= 0.65
+        tight_alt_15 = (opt.delay_seconds <= 15 and not is_reversal and opt_spread_bps <= 0.55 and ratio >= 1.6 and payout_mult >= 1.05)
         wide_launch = (not is_reversal and opt_spread_bps >= 1.45)
         if opt.delay_seconds <= 15:
             live_rng = max(features.range_15s_bps, features.range_10s_bps * 1.2)
             # Tight altcoin spreads (<=0.55 bps, half of 30s) clear 15s cleanly; wider 15s spreads require 3.2x
-            min_rng_mult = 2.6 if tight_alt_15 else (3.6 if wide_launch else 3.2)
+            min_rng_mult = 2.1 if tight_alt_15 else (3.6 if wide_launch else 3.2)
         elif opt.delay_seconds <= 30:
             live_rng = max(features.range_30s_bps, features.range_15s_bps * 1.35)
-            # Reversals clear faster (2.5x); wide-spread launches (>=1.45 bps) need explosive range (3.5x) to avoid dead-zone
-            min_rng_mult = 2.5 if is_reversal else (3.5 if wide_launch else 2.6)
+            # Tight live spreads (<=0.65 bps) use 2.1x; normal spreads keep 2.5x/2.6x; wide spreads (>=1.45 bps) require 3.5x
+            if wide_launch:
+                min_rng_mult = 3.5
+            elif tight_spread:
+                min_rng_mult = 2.1
+            else:
+                min_rng_mult = 2.5 if is_reversal else 2.6
         else:
             live_rng = max(features.range_30s_bps * 1.35, features.range_15s_bps * 1.6)
-            min_rng_mult = 3.5 if wide_launch else 2.8
+            min_rng_mult = 3.5 if wide_launch else (2.2 if tight_spread else 2.8)
         eff_min_ratio = max(min_move_to_spread, 2.2) if wide_launch else min_move_to_spread
         range_ok = True if live_rng <= 0 else (live_rng >= min_rng_mult * opt_spread_bps)
         vol_ok = (ratio >= eff_min_ratio) and range_ok

@@ -54,7 +54,7 @@ def build_telegram_application() -> Application | None:
     application.add_handler(CallbackQueryHandler(channel_gate_callback, pattern=r'^gate:'))
     application.add_handler(CallbackQueryHandler(session_discipline_callback, pattern=r'^discipline:'))
     application.add_handler(CallbackQueryHandler(onboarding_callback, pattern=r'^onboard:'))
-    application.add_handler(CallbackQueryHandler(pair_select_callback, pattern=r'^pair:select:'))
+    application.add_handler(CallbackQueryHandler(pair_select_callback, pattern=r'^pair:(select|scan):'))
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r'^menu:'))
     application.add_handler(MessageHandler(filters.PHOTO, photo_input))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_input))

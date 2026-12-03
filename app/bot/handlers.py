@@ -152,15 +152,37 @@ def _is_access_blocked(user) -> bool:
     return bool(user.is_blocked or user.status == UserStatus.SUSPENDED)
 
 
-async def _run_signal_scan(chat, db, user) -> None:
-    result = await UserSignalService(db).request_scan(user.id)
+async def _run_signal_scan(chat, db, user, *, switched_pair: str | None = None) -> None:
+    svc = UserSignalService(db)
+    active_pair = switched_pair or svc.get_user_pair(user)
+    watch_s = max(0.0, float(settings.signal_watch_max_seconds))
+    status_msg = None
+    if watch_s > 0.0:
+        prefix = f'🪙 Switched to {active_pair} — match your BC.GAME chart!\n' if switched_pair else ''
+        try:
+            status_msg = await chat.send_message(
+                f'{prefix}🔎 Scanning live {active_pair} order book...\n'
+                f'Watching up to {int(watch_s)}s for a high-edge breakout.'
+            )
+        except Exception:
+            status_msg = None
+
+    result = await svc.request_scan(user.id, watch_seconds=watch_s)
+
+    if status_msg is not None and hasattr(status_msg, 'delete'):
+        try:
+            await status_msg.delete()
+        except Exception:
+            pass
+
     if not result.available or result.signal is None:
         await chat.send_message(result.reason, reply_markup=build_scan_prompt_keyboard())
         return
     signal = result.signal
+    hot_pairs = (((signal.features_snapshot or {}).get('_engine') or {}).get('hot_pairs') or [])
     await chat.send_message(
         format_signal(signal),
-        reply_markup=build_signal_keyboard(signal.direction, signal.id),
+        reply_markup=build_signal_keyboard(signal.direction, signal.id, hot_pairs=hot_pairs),
     )
 
 
@@ -739,6 +761,7 @@ async def pair_select_callback(update: Update, context: ContextTypes.DEFAULT_TYP
             )
         return
     parts = query.data.split(':', 2)
+    action = parts[1].strip().lower() if len(parts) == 3 else 'select'
     chosen = parts[2].strip().upper() if len(parts) == 3 else ''
     if chosen not in SUPPORTED_SPREAD_PAIRS:
         await query.answer('Unsupported pair.', show_alert=True)
@@ -750,6 +773,10 @@ async def pair_select_callback(update: Update, context: ContextTypes.DEFAULT_TYP
             await query.answer('Approved access is required.', show_alert=True)
             return
         locked_pair = UserSignalService(db).set_user_pair(user, chosen)
+        if action == 'scan' and query.message:
+            await query.answer(f'Switched to {locked_pair} ✅ Scanning live…')
+            await _run_signal_scan(query.message.chat, db, user, switched_pair=locked_pair)
+            return
     await query.answer(f'Locked to {locked_pair} ✅')
     await _safe_edit_message_text(
         query,
