@@ -143,6 +143,7 @@ class MarketDataService:
         self.candle_last_error: str | None = None
         self.book_ticker_last_error: str | None = None
         self.depth_last_error: str | None = None
+        self._symbol_connected: dict[str, bool] = {}
         self.connected = False
         self._book_ticker_task: asyncio.Task | None = None
         self._depth_task: asyncio.Task | None = None
@@ -211,14 +212,17 @@ class MarketDataService:
                     await task
                 except asyncio.CancelledError:
                     pass
+        self._symbol_connected.clear()
         self.connected = False
 
     async def _run_ticks(self, symbol: str) -> None:
+        sym = symbol.upper()
         backoff = float(settings.market_data_reconnect_seconds)
         max_backoff = 30.0
         while not self._stop.is_set():
             try:
-                self.connected = True
+                self._symbol_connected[sym] = True
+                self.connected = any(self._symbol_connected.values())
                 self.last_error = None
                 async for tick in self.provider.stream_ticks(symbol):
                     if self._stop.is_set():
@@ -226,11 +230,13 @@ class MarketDataService:
                     backoff = float(settings.market_data_reconnect_seconds)
                     await self.cache.set_tick(tick)
                     await self.microstructure_cache.add_trade(tick)
-                self.connected = False
+                self._symbol_connected[sym] = False
+                self.connected = any(self._symbol_connected.values())
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.connected = False
+                self._symbol_connected[sym] = False
+                self.connected = any(self._symbol_connected.values())
                 self.last_error = f'{type(exc).__name__}: {exc}'
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 1.5, max_backoff)
@@ -297,23 +303,45 @@ class MicrostructureSnapshot:
     last_5s_bar: FiveSecondBar | None = None
     bars_5s: tuple[FiveSecondBar, ...] = ()
     bar_metrics_5s: dict[str, Any] | None = None
+    depth_is_fresh: bool = True
 
 
 class MicrostructureDataCache:
     """Thread-safe (asyncio.Lock protected) rolling buffer cache for high-frequency microstructure streams."""
 
-    def __init__(self, book_history_size: int = 2000, depth_history_size: int = 500, trade_history_size: int = 10000):
+    def __init__(
+        self,
+        book_history_size: int = 1200,
+        depth_history_size: int = 500,
+        trade_history_size: int = 10000,
+        book_history_min_interval_seconds: float = 0.10,
+    ):
+        self._latest_book: dict[str, BookTicker] = {}
+        self._book_history_last_bucket: dict[str, int] = {}
         self._book_tickers: dict[str, deque[BookTicker]] = defaultdict(lambda: deque(maxlen=book_history_size))
         self._depth_snapshots: dict[str, deque[DepthSnapshot]] = defaultdict(lambda: deque(maxlen=depth_history_size))
         self._trades: dict[str, deque[MarketTick]] = defaultdict(lambda: deque(maxlen=trade_history_size))
         self._bar_aggregators: dict[str, FiveSecondBarAggregator] = defaultdict(lambda: FiveSecondBarAggregator(max_bars=240))
         self._last_synthetic_prices: dict[str, float] = {}
+        self._book_history_min_interval_seconds = max(0.0, float(book_history_min_interval_seconds))
         self._lock = asyncio.Lock()
 
     async def add_book_ticker(self, ticker: BookTicker) -> None:
         symbol = ticker.symbol.upper()
         async with self._lock:
-            self._book_tickers[symbol].append(ticker)
+            self._latest_book[symbol] = ticker
+            buf = self._book_tickers[symbol]
+            if self._book_history_min_interval_seconds > 0.0:
+                bucket = int(ticker.event_time.timestamp() / self._book_history_min_interval_seconds)
+                prev_bucket = self._book_history_last_bucket.get(symbol)
+                if buf and prev_bucket is not None and bucket == prev_bucket:
+                    # Update tail within the same 100ms bucket while appending cleanly on every new bucket
+                    buf[-1] = ticker
+                else:
+                    buf.append(ticker)
+                    self._book_history_last_bucket[symbol] = bucket
+            else:
+                buf.append(ticker)
 
     async def add_depth_snapshot(self, depth: DepthSnapshot) -> None:
         symbol = depth.symbol.upper()
@@ -378,6 +406,8 @@ class MicrostructureDataCache:
     async def clear(self, symbol: str) -> None:
         sym = symbol.upper()
         async with self._lock:
+            self._latest_book.pop(sym, None)
+            self._book_history_last_bucket.pop(sym, None)
             self._book_tickers[sym].clear()
             self._depth_snapshots[sym].clear()
             self._trades[sym].clear()
@@ -396,6 +426,7 @@ class MicrostructureDataCache:
         skew = timedelta(seconds=settings.market_data_future_skew_seconds)
         future_limit = now + skew
         async with self._lock:
+            live_book = self._latest_book.get(sym)
             books = [b for b in self._book_tickers.get(sym, ()) if b.event_time <= future_limit]
             depths = [d for d in self._depth_snapshots.get(sym, ()) if d.event_time <= future_limit]
             trades = [t for t in self._trades.get(sym, ()) if t.event_time <= future_limit]
@@ -404,17 +435,23 @@ class MicrostructureDataCache:
             last_5s = bars_5s[-1] if bars_5s else agg.get_last_closed_bar()
             metrics_5s = agg.get_metrics()
 
-        latest_book = books[-1] if books else None
+        latest_book = live_book if (live_book is not None and live_book.event_time <= future_limit) else (books[-1] if books else None)
         latest_depth = depths[-1] if depths else None
 
         book_age = max(0.0, (now - latest_book.event_time).total_seconds()) if latest_book else None
         depth_age = max(0.0, (now - latest_depth.event_time).total_seconds()) if latest_depth else None
 
-        fresh = (
+        # Keep book freshness decoupled from depth freshness so a brief @depth5 reconnect
+        # neither discards live book prices nor leaks stale depth snapshots into OBI.
+        book_fresh = (
             latest_book is not None
             and book_age is not None
             and book_age <= max_book_age_seconds
-            and (latest_depth is None or (depth_age is not None and depth_age <= max_depth_age_seconds))
+        )
+        depth_fresh = (
+            latest_depth is not None
+            and depth_age is not None
+            and depth_age <= max_depth_age_seconds
         )
 
         cutoff = now - timedelta(seconds=trade_lookback_seconds)
@@ -423,14 +460,15 @@ class MicrostructureDataCache:
         return MicrostructureSnapshot(
             symbol=sym,
             book_ticker=latest_book,
-            depth=latest_depth,
+            depth=latest_depth if depth_fresh else None,
             recent_ticks=recent_trades,
             book_ticker_age_seconds=book_age,
             depth_age_seconds=depth_age,
-            is_fresh=fresh,
+            is_fresh=book_fresh,
             last_5s_bar=last_5s,
             bars_5s=bars_5s,
             bar_metrics_5s=metrics_5s,
+            depth_is_fresh=depth_fresh,
         )
 
     async def get_5s_bars(self, symbol: str, limit: int = 60) -> list[FiveSecondBar]:

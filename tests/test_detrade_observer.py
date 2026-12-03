@@ -95,6 +95,7 @@ async def test_consume_spread_odds_change_and_kline_ticks():
     snap = observer.get_index_snapshot('XRP/USD')
     assert snap is not None
     assert snap.book_ticker.mid_price == pytest.approx(0.96521)
+    assert snap.book_ticker.event_time == snap.recent_ticks[-1].event_time
     assert len(snap.bars_5s) >= 1
 
 

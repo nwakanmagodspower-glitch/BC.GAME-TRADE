@@ -162,6 +162,17 @@ class _PriceSeries:
             idx -= 1
         return self._prices[idx:]
 
+    def prices_and_span_since(self, cutoff_ts: float) -> tuple[list[float], float]:
+        if not self._ts:
+            return [], 0.0
+        idx = bisect_right(self._ts, cutoff_ts)
+        if idx > 0 and self._ts[idx - 1] == cutoff_ts:
+            idx -= 1
+        if idx >= len(self._ts):
+            return [], 0.0
+        span = max(0.0, self._ts[-1] - self._ts[idx])
+        return self._prices[idx:], span
+
 
 def _build_series(books: Sequence[BookTicker], ticks: Sequence[MarketTick]) -> _PriceSeries:
     if len(books) >= 3:
@@ -170,19 +181,23 @@ def _build_series(books: Sequence[BookTicker], ticks: Sequence[MarketTick]) -> _
 
 
 def _window_range_bps(series: _PriceSeries, bars: Sequence[FiveSecondBar], now_ts: float, seconds: float) -> float:
-    prices = series.prices_since(now_ts - seconds)
+    series_rng = 0.0
+    prices, span = series.prices_and_span_since(now_ts - seconds)
     if len(prices) >= 3:
         lo, hi = min(prices), max(prices)
         if lo > 0:
-            return round((hi - lo) / lo * 10000.0, 3)
+            series_rng = round((hi - lo) / lo * 10000.0, 3)
+            if span >= seconds * 0.75:
+                return series_rng
+    bar_rng = 0.0
     bar_count = max(1, round(seconds / 5.0))
     if bars and len(bars) >= 2:
         sub = bars[-bar_count:]
         lo = min(b.low for b in sub)
         hi = max(b.high for b in sub)
         if lo > 0:
-            return round((hi - lo) / lo * 10000.0, 3)
-    return 0.0
+            bar_rng = round((hi - lo) / lo * 10000.0, 3)
+    return max(series_rng, bar_rng)
 
 
 def _horizon_typical_move(

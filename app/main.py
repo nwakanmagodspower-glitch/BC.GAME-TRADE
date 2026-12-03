@@ -139,6 +139,27 @@ async def health():
     candle_refresh_age = await market_data_service.cache.get_candle_refresh_age_seconds(
         default_spec.binance_symbol
     )
+    binance_pairs_status: dict[str, dict] = {}
+    for pair_key, pair_spec in SUPPORTED_SPREAD_PAIRS.items():
+        ms_snap = await market_data_service.microstructure_cache.get_snapshot(
+            pair_spec.binance_symbol,
+            max_book_age_seconds=max(float(settings.market_data_max_age_seconds), 5.0),
+            max_depth_age_seconds=max(float(settings.market_data_max_age_seconds), 5.0) + 2.0,
+            trade_lookback_seconds=15.0,
+        )
+        bh = await market_data_service.microstructure_cache.get_book_history(
+            pair_spec.binance_symbol,
+            lookback_seconds=35.0,
+        )
+        bh_span = round(bh[-1].event_time.timestamp() - bh[0].event_time.timestamp(), 1) if len(bh) >= 2 else 0.0
+        binance_pairs_status[pair_key] = {
+            'book_fresh': ms_snap.is_fresh,
+            'book_age_s': round(ms_snap.book_ticker_age_seconds, 3) if ms_snap.book_ticker_age_seconds is not None else None,
+            'depth_fresh': ms_snap.depth_is_fresh,
+            'depth_age_s': round(ms_snap.depth_age_seconds, 3) if ms_snap.depth_age_seconds is not None else None,
+            'book_history_span_s': bh_span,
+            'trades_15s': len(ms_snap.recent_ticks),
+        }
 
     auth_configured = bool(
         detrade_observer.connected
@@ -188,6 +209,7 @@ async def health():
             'candle_cache_error_code': 'candle_cache_unavailable' if market_data_service.candle_last_error else None,
             'recent_trade_count': recent_trade_count,
             'recent_trade_span_seconds': round(recent_trade_span, 3),
+            'pairs': binance_pairs_status,
         },
         'prediction_engine': signal_intelligence_service.operational_status(),
         'dedicated_worker': _worker_heartbeat_status() if not settings.run_background_jobs else None,

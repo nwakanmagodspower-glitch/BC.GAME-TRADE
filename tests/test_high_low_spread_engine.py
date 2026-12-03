@@ -536,3 +536,58 @@ def test_falling_knife_blocked_and_dynamic_entry_window_scales_by_timer_and_regi
     assert dec_vol.direction == SignalDirection.UP
     assert dec_vol.selected_option is not None
     assert dec_vol.selected_option.delay_seconds == 30
+
+
+@pytest.mark.asyncio
+async def test_microstructure_cache_preserves_35s_book_span_and_blocks_stale_depth():
+    from datetime import timedelta
+    from app.integrations.market_data.base import BookTicker, DepthLevel, DepthSnapshot
+    from app.services.market_data import MicrostructureDataCache
+
+    cache = MicrostructureDataCache(book_history_size=500, book_history_min_interval_seconds=0.10)
+    now = datetime.now(timezone.utc)
+    # Burst 1,200 high-frequency bookTicker ticks over 40s (~30/sec) -> downsampling must keep >= 34s span
+    for i in range(1200):
+        t = now - timedelta(seconds=40.0) + timedelta(seconds=i * (40.0 / 1199.0))
+        await cache.add_book_ticker(
+            BookTicker('BTCUSDT', 52000.0 + i * 0.01, 5.0, 52000.5 + i * 0.01, 5.0, t, 'BINANCE_SPOT')
+        )
+    # Add a 30-second-old stale depth snapshot
+    stale_depth = DepthSnapshot(
+        symbol='BTCUSDT',
+        bids=(DepthLevel(52000.0, 100.0),),
+        asks=(DepthLevel(52001.0, 1.0),),
+        event_time=now - timedelta(seconds=30.0),
+        provider='BINANCE_SPOT',
+    )
+    await cache.add_depth_snapshot(stale_depth)
+
+    hist = await cache.get_book_history('BTCUSDT', lookback_seconds=35.0, reference_time=now)
+    span = hist[-1].event_time.timestamp() - hist[0].event_time.timestamp()
+    assert span >= 34.0
+
+    snap = await cache.get_snapshot('BTCUSDT', max_book_age_seconds=5.0, max_depth_age_seconds=7.0, reference_time=now)
+    # Live book stays fresh; stale depth is suppressed instead of poisoning OBI or killing the book
+    assert snap.is_fresh is True
+    assert snap.book_ticker is not None
+    assert snap.depth_is_fresh is False
+    assert snap.depth is None
+
+
+def test_window_range_bps_falls_back_to_bars_when_series_span_is_short():
+    from app.integrations.market_data.five_second_bar import FiveSecondBar
+    from app.signals.spread_engine import _PriceSeries, _window_range_bps
+
+    now_ts = 1_700_000_100.0
+    # Series only covers 3 seconds (tiny 1 bps wiggle), while 5s bars over 30s moved 20 bps
+    short_series = _PriceSeries([
+        (now_ts - 3.0, 100.00),
+        (now_ts - 1.5, 100.01),
+        (now_ts, 100.005),
+    ])
+    bars = [
+        FiveSecondBar(int(now_ts) - 5 * (6 - k), 100.0, 100.20 if k == 2 else 100.02, 100.00, 100.01, 10.0, 1000.0, 5, 5.0, 5.0)
+        for k in range(6)
+    ]
+    rng_30 = _window_range_bps(short_series, bars, now_ts, 30.0)
+    assert rng_30 >= 19.5

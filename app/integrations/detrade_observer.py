@@ -231,6 +231,7 @@ class DeTradeObserver:
             'tick_index': self._tick_counter,
             'received_monotonic': time.monotonic(),
             'received_at': now_utc,
+            'event_time': ev_time,
             'source': source,
         }
         self.latest_ticks[sym] = tick_dict
@@ -269,7 +270,7 @@ class DeTradeObserver:
             best_bid_qty=10.0,
             best_ask_price=p,
             best_ask_qty=10.0,
-            event_time=tick_info.get('received_at', now_dt),
+            event_time=tick_info.get('event_time', tick_info.get('received_at', now_dt)),
             provider='DETRADE_INDEX',
         )
         agg = self.bar_aggregators[sym]
@@ -534,9 +535,17 @@ class DeTradeObserver:
                 return self.latest_tick
 
     async def _run_public_fallback_poller(self) -> None:
-        """Keep DeTrade Composite Index fresh via public REST whenever WS is disconnected."""
+        """Keep DeTrade Composite Index fresh when WS is disconnected AND refresh live spreads/odds every 15s."""
+        last_odds_refresh = 0.0
         while not self._stop.is_set():
             try:
+                now_m = time.monotonic()
+                # Always keep live dynamic BC.GAME spreads, payouts & onlineStatus fresh every 15s
+                # even while WS is connected (DeTrade does not push odds/change frames for every spread shift).
+                if (now_m - last_odds_refresh) >= 15.0:
+                    last_odds_refresh = now_m
+                    creds = await self.token_provider.get_credentials()
+                    await self.refresh_spread_metadata(token=creds.token if creds else None)
                 if not self.connected:
                     for spec in SUPPORTED_SPREAD_PAIRS.values():
                         if self._stop.is_set() or self.connected:
