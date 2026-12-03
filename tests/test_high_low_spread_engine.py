@@ -502,19 +502,21 @@ def test_falling_knife_blocked_and_dynamic_entry_window_scales_by_timer_and_regi
     dec_knife = evaluate_spread_signal(falling_knife, options=btc_opts)
     assert dec_knife.direction == SignalDirection.NO_TRADE
 
-    # 4. High-volatility live session (BTC $52,300, 30s spread=21.1 / 4.03 bps, typ_30=26.6 bps):
-    # Volatility-normalized anti-chase must NOT choke on a normal +10 bps 15s / +15 bps 30s breakout!
+    # 4. High-volatility live session (BTC $54,100, 30s spread=11.0 / 2.03 bps, 60s swing=20 bps):
+    # Chasing a +4.5 bps 5s / +10 bps 15s spike at the top of range MUST be blocked (NO_TRADE),
+    # while fading a 60s range top (pos60=0.93) in a downtrend fires Range-Top Reversal DOWN (5s window),
+    # and launching early from a low range position (pos30=0.35, pos60=0.40, d5=+0.9) fires UP cleanly!
     vol_opts = [
-        SpreadContractOption('BTC/USD', 30, 21.1, 115.0, 115.0),
-        SpreadContractOption('BTC/USD', 60, 26.3, 100.0, 100.0),
+        SpreadContractOption('BTC/USD', 30, 11.0, 115.0, 115.0),
+        SpreadContractOption('BTC/USD', 60, 15.0, 100.0, 100.0),
     ]
-    vol_launch = SpreadFeatures(
+    vol_chase_top = SpreadFeatures(
         game_market='BTC/USD',
         binance_symbol='BTCUSDT',
-        entry_price=52300.0,
-        binance_mid=52300.0,
-        binance_microprice=52300.0,
-        detrade_price=52300.0,
+        entry_price=54100.0,
+        binance_mid=54100.0,
+        binance_microprice=54100.0,
+        detrade_price=54100.0,
         relative_lead_bps=0.35,
         obi_l5=0.52,
         tfi_5s=0.45,
@@ -522,17 +524,40 @@ def test_falling_knife_blocked_and_dynamic_entry_window_scales_by_timer_and_regi
         delta_2s_bps=2.0,
         delta_5s_bps=4.5,
         delta_15s_bps=10.0,
-        delta_30s_bps=15.0,
+        delta_30s_bps=12.0,
+        delta_180s_bps=-5.0,
         fractal_efficiency=0.65,
         ema_trend='BULLISH',
-        realized_15s_move=75.0,   # ~14.3 bps
-        realized_30s_move=139.0,  # ~26.6 bps (6.58x spread!)
-        realized_60s_move=177.0,
+        realized_15s_move=45.0,
+        realized_30s_move=85.0,
+        realized_60s_move=110.0,
         crowd_up_ratio=0.52,
-        range_15s_bps=18.0,
-        range_30s_bps=30.0,
+        range_15s_bps=14.0,
+        range_30s_bps=18.0,
+        range_60s_bps=22.0,
+        range_pos_30s=0.78,
+        range_pos_60s=0.75,
     )
-    dec_vol = evaluate_spread_signal(vol_launch, options=vol_opts)
+    assert evaluate_spread_signal(vol_chase_top, options=vol_opts).direction == SignalDirection.NO_TRADE
+
+    vol_range_top_fade = SpreadFeatures(
+        **{**vol_chase_top.to_dict(), 'obi_l5': -0.10, 'tfi_2s': -0.20, 'delta_2s_bps': -0.4, 'range_pos_60s': 0.93}
+    )
+    dec_fade_top = evaluate_spread_signal(vol_range_top_fade, options=vol_opts)
+    assert dec_fade_top.direction == SignalDirection.DOWN
+    assert dec_fade_top.regime_label == 'Range-Top Reversal'
+    assert dec_fade_top.selected_option is not None
+    assert dec_fade_top.selected_option.delay_seconds == 30
+    assert dec_fade_top.entry_window_seconds == 5
+
+    vol_clean_low_launch = SpreadFeatures(
+        **{
+            **vol_chase_top.to_dict(),
+            'delta_2s_bps': 0.4, 'delta_5s_bps': 0.9, 'delta_15s_bps': 1.2, 'delta_30s_bps': 1.5,
+            'range_pos_30s': 0.35, 'range_pos_60s': 0.40,
+        }
+    )
+    dec_vol = evaluate_spread_signal(vol_clean_low_launch, options=vol_opts)
     assert dec_vol.direction == SignalDirection.UP
     assert dec_vol.selected_option is not None
     assert dec_vol.selected_option.delay_seconds == 30

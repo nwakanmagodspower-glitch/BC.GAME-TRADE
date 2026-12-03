@@ -159,7 +159,7 @@ class SignalIntelligenceService:
         )
         binance_books = await market_data_service.microstructure_cache.get_book_history(
             binance_symbol,
-            lookback_seconds=35.0,
+            lookback_seconds=65.0,
             reference_time=None,
         )
         binance_spot_snap = await market_data_service.cache.get_snapshot(
@@ -361,7 +361,7 @@ class SignalIntelligenceService:
                     continue
                 bn_books = await market_data_service.microstructure_cache.get_book_history(
                     spec.binance_symbol,
-                    lookback_seconds=35.0,
+                    lookback_seconds=65.0,
                     reference_time=None,
                 )
                 candles = await market_data_service.get_cached_candles(spec.binance_symbol)
