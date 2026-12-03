@@ -501,3 +501,38 @@ def test_falling_knife_blocked_and_dynamic_entry_window_scales_by_timer_and_regi
     )
     dec_knife = evaluate_spread_signal(falling_knife, options=btc_opts)
     assert dec_knife.direction == SignalDirection.NO_TRADE
+
+    # 4. High-volatility live session (BTC $52,300, 30s spread=21.1 / 4.03 bps, typ_30=26.6 bps):
+    # Volatility-normalized anti-chase must NOT choke on a normal +10 bps 15s / +15 bps 30s breakout!
+    vol_opts = [
+        SpreadContractOption('BTC/USD', 30, 21.1, 115.0, 115.0),
+        SpreadContractOption('BTC/USD', 60, 26.3, 100.0, 100.0),
+    ]
+    vol_launch = SpreadFeatures(
+        game_market='BTC/USD',
+        binance_symbol='BTCUSDT',
+        entry_price=52300.0,
+        binance_mid=52300.0,
+        binance_microprice=52300.0,
+        detrade_price=52300.0,
+        relative_lead_bps=0.35,
+        obi_l5=0.52,
+        tfi_5s=0.45,
+        tfi_2s=0.35,
+        delta_2s_bps=2.0,
+        delta_5s_bps=4.5,
+        delta_15s_bps=10.0,
+        delta_30s_bps=15.0,
+        fractal_efficiency=0.65,
+        ema_trend='BULLISH',
+        realized_15s_move=75.0,   # ~14.3 bps
+        realized_30s_move=139.0,  # ~26.6 bps (6.58x spread!)
+        realized_60s_move=177.0,
+        crowd_up_ratio=0.52,
+        range_15s_bps=18.0,
+        range_30s_bps=30.0,
+    )
+    dec_vol = evaluate_spread_signal(vol_launch, options=vol_opts)
+    assert dec_vol.direction == SignalDirection.UP
+    assert dec_vol.selected_option is not None
+    assert dec_vol.selected_option.delay_seconds == 30

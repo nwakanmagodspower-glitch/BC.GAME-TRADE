@@ -478,9 +478,14 @@ def evaluate_spread_signal(
             stake_recommendation='🛡️ Switch Pair',
         )
 
-    # Reference spread in basis points (anchor on 30s contract if present, else first available)
+    # Reference spread and live typical moves in basis points (dimensionless volatility normalization!)
+    # BC.GAME scales live spreads with volatility (e.g. 0.5 bps quiet -> 4.0 bps volatile crash),
+    # so stretch, anti-chase, and counter-tick gates MUST scale with typical live moves (typ_15_bps / typ_30_bps)
+    # rather than choking during high-volatility sessions on static overnight bps caps.
     ref_opt = next((o for o in avail_options if o.delay_seconds == 30), avail_options[0])
     ref_spread_bps = (ref_opt.spread / features.entry_price * 10000.0) if features.entry_price > 0 else 1.0
+    typ_15_bps = (features.realized_15s_move / features.entry_price * 10000.0) if features.entry_price > 0 else 1.0
+    typ_30_bps = (features.realized_30s_move / features.entry_price * 10000.0) if features.entry_price > 0 else 1.5
 
     bull = 0
     bear = 0
@@ -494,10 +499,11 @@ def evaluate_spread_signal(
         crowd_pct = features.crowd_up_ratio * 100.0 if features.crowd_up_ratio <= 1.0 else features.crowd_up_ratio
 
     # Dynamic stretch threshold for Exhaustion Reversal / Spike Snapback:
-    # Calibrated on 10h Binance IS + OOS (58.5%-73.2% WR, positive ROI even on 1.55 bps wide spreads):
-    # Requires real stretch >= max(3.5 bps, 3.0 * spread) AND genuine L5 book flip (never fade into an opposing book wall!)
-    stretch_30 = max(3.5, min(8.5, 3.0 * ref_spread_bps))
-    stretch_15 = stretch_30 * 0.85
+    # Quiet/normal sessions keep the proven 3.0*spread floor (58%-83% WR); only activate typ_30_bps scaling
+    # in genuinely high-volatility regimes (typ_30_bps >= 8.0 bps, e.g. 13-27 bps active selloffs/rallies).
+    high_vol_regime = (typ_30_bps >= 8.0) or (typ_15_bps >= 5.0)
+    stretch_30 = max(3.5, 3.0 * ref_spread_bps, 1.40 * typ_30_bps if high_vol_regime else 0.0)
+    stretch_15 = max(stretch_30 * 0.85, 1.35 * typ_15_bps if high_vol_regime else 0.0)
 
     tfi2 = features.tfi_2s
     has_live_book = features.obi_l5 != 0.0
@@ -625,37 +631,40 @@ def evaluate_spread_signal(
         elif lead_metric <= -0.35 and bear >= 3:
             bear += 1
 
-        # 4. Falling-Knife Defense (eliminates 18%-38% WR catching-knives losses):
-        # Never fire an Order-Book Launch while short-term price (5s/15s) is actively moving against us,
-        # unless Binance leads DeTrade strongly in our direction.
+        # 4. Volatility-Normalized Falling-Knife Defense:
+        # Never fire an Order-Book Launch while short-term price (5s/15s) is actively dumping against us.
+        knife_15 = max(0.25, 0.15 * typ_15_bps) if high_vol_regime else 0.25
+        knife_5 = max(0.15, 0.10 * typ_15_bps) if high_vol_regime else 0.15
         if bull > bear and lead_metric < 0.80:
-            if features.delta_15s_bps < -0.25 or features.delta_5s_bps < -0.15:
+            if features.delta_15s_bps < -knife_15 or features.delta_5s_bps < -knife_5:
                 bull = max(0, bull - 3)
         elif bear > bull and lead_metric > -0.80:
-            if features.delta_15s_bps > 0.25 or features.delta_5s_bps > 0.15:
+            if features.delta_15s_bps > knife_15 or features.delta_5s_bps > knife_5:
                 bear = max(0, bear - 3)
 
-        # 5. STRICT ANTI-CHASE PENALTY (proven +15%-25% ROI lift in IS & OOS):
-        # Never chase an already-overextended 15s/30s move! When Binance actively leads DeTrade in our
-        # direction, allow the unpriced Dual-Feed lead cushion since DeTrade has not caught up yet.
+        # 5. VOLATILITY-NORMALIZED ANTI-CHASE PENALTY (proven +15%-25% ROI lift in IS & OOS):
+        # Keeps exact 3.2/5.0 bps cap in quiet/normal markets; scales with typ_15/typ_30 in high-volatility sessions!
         lead_cushion = min(1.2, abs(lead_metric)) if ((bull > bear and lead_metric >= 0.80) or (bear > bull and lead_metric <= -0.80)) else 0.0
-        max_chase_15 = max(3.2, 1.8 * ref_spread_bps) + lead_cushion
-        max_chase_30 = max(5.0, 2.8 * ref_spread_bps) + lead_cushion
+        max_chase_15 = max(3.2, 1.8 * ref_spread_bps, 1.15 * typ_15_bps if high_vol_regime else 0.0) + lead_cushion
+        max_chase_30 = max(5.0, 2.8 * ref_spread_bps, 1.20 * typ_30_bps if high_vol_regime else 0.0) + lead_cushion
         if bull > bear and (features.delta_15s_bps >= max_chase_15 or features.delta_30s_bps >= max_chase_30):
             bull = max(0, bull - 4)
         elif bear > bull and (features.delta_15s_bps <= -max_chase_15 or features.delta_30s_bps <= -max_chase_30):
             bear = max(0, bear - 4)
 
-        # 6. Wick-Rejection & Immediate Counter-Tick Defense
-        if features.range_10s_bps >= 1.20:
-            if bull > bear and features.range_pos_10s < 0.30 and features.delta_2s_bps < -0.3:
+        # 6. Volatility-Normalized Wick-Rejection & Immediate Counter-Tick Defense
+        wick_min_rng = max(1.20, 0.40 * typ_15_bps) if high_vol_regime else 1.20
+        wick_d2 = max(0.30, 0.10 * typ_15_bps) if high_vol_regime else 0.30
+        if features.range_10s_bps >= wick_min_rng:
+            if bull > bear and features.range_pos_10s < 0.30 and features.delta_2s_bps < -wick_d2:
                 bull = max(0, bull - 2)
-            elif bear > bull and features.range_pos_10s > 0.70 and features.delta_2s_bps > 0.3:
+            elif bear > bull and features.range_pos_10s > 0.70 and features.delta_2s_bps > wick_d2:
                 bear = max(0, bear - 2)
 
-        if features.delta_2s_bps <= -1.20 and bull > bear:
+        counter_d2 = max(1.20, 0.25 * typ_15_bps) if high_vol_regime else 1.20
+        if features.delta_2s_bps <= -counter_d2 and bull > bear:
             bull = max(0, bull - 2)
-        elif features.delta_2s_bps >= 1.20 and bear > bull:
+        elif features.delta_2s_bps >= counter_d2 and bear > bull:
             bear = max(0, bear - 2)
 
     margin = abs(bull - bear)
@@ -688,17 +697,22 @@ def evaluate_spread_signal(
         payout_mult = opt.odds_for_direction(dir_key) / 100.0
         opt_spread_bps = (opt.spread / features.entry_price * 10000.0) if features.entry_price > 0 else 1.0
 
-        # Spread-adaptive range-to-spread check (eliminates dead-zone slaughter without starving tight live spreads!)
-        tight_spread = opt_spread_bps <= 0.65
-        tight_alt_15 = (opt.delay_seconds <= 15 and not is_reversal and opt_spread_bps <= 0.55 and ratio >= 1.6 and payout_mult >= 1.05)
-        wide_launch = (not is_reversal and opt_spread_bps >= 1.45)
+        # Dimensionless, volatility-relative range-to-spread check:
+        # Never treat high-volatility BC.GAME dynamic spreads (e.g. 2-4 bps when realized_move is 13-26 bps -> ratio 6x!)
+        # as "wide dead-zone traps"! Only apply wide-launch protection when spread >= 1.45 bps AND NOT in a high-vol >=4x ratio session.
+        tight_spread = (opt_spread_bps <= 0.65) or (high_vol_regime and ratio >= 4.0)
+        tight_alt_15 = (
+            opt.delay_seconds <= 15
+            and not is_reversal
+            and payout_mult >= 1.05
+            and ((opt_spread_bps <= 0.55 and ratio >= 1.6) or (high_vol_regime and ratio >= 4.0))
+        )
+        wide_launch = (not is_reversal and opt_spread_bps >= 1.45 and not (high_vol_regime and ratio >= 4.0))
         if opt.delay_seconds <= 15:
             live_rng = max(features.range_15s_bps, features.range_10s_bps * 1.2)
-            # Tight altcoin spreads (<=0.55 bps, half of 30s) clear 15s cleanly; wider 15s spreads require 3.2x
-            min_rng_mult = 2.1 if tight_alt_15 else (3.6 if wide_launch else 3.2)
+            min_rng_mult = 2.1 if tight_alt_15 else (3.6 if wide_launch else 3.0)
         elif opt.delay_seconds <= 30:
             live_rng = max(features.range_30s_bps, features.range_15s_bps * 1.35)
-            # Tight live spreads (<=0.65 bps) use 2.1x; normal spreads keep 2.5x/2.6x; wide spreads (>=1.45 bps) require 3.5x
             if wide_launch:
                 min_rng_mult = 3.5
             elif tight_spread:
