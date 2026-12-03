@@ -591,3 +591,85 @@ def test_window_range_bps_falls_back_to_bars_when_series_span_is_short():
     ]
     rng_30 = _window_range_bps(short_series, bars, now_ts, 30.0)
     assert rng_30 >= 19.5
+
+
+def test_hard_vetoes_cold_start_lead_balanced_book_and_nan_rejection():
+    from datetime import timedelta
+    from app.integrations.detrade_spread import SpreadContractOption
+    from app.integrations.market_data.base import BookTicker, MarketTick
+    from app.signals.spread_engine import build_spread_features
+
+    now = datetime.now(timezone.utc)
+
+    # 1. Cold-start DeTrade (<3s history) must produce 0.0 relative_lead_bps (no phantom lead!)
+    bn_books = [
+        BookTicker('BTCUSDT', 52000.0, 5.0, 52001.0, 5.0, now - timedelta(seconds=5), 'BINANCE_SPOT'),
+        BookTicker('BTCUSDT', 52080.0, 5.0, 52081.0, 5.0, now - timedelta(seconds=0.5), 'BINANCE_SPOT'),
+        BookTicker('BTCUSDT', 52080.0, 5.0, 52081.0, 5.0, now, 'BINANCE_SPOT'),
+    ]
+    dt_ticks_short = [
+        MarketTick('BTCUSDT', 52080.0, 1.0, now - timedelta(seconds=0.5), 'DETRADE_INDEX', None),
+        MarketTick('BTCUSDT', 52080.0, 1.0, now, 'DETRADE_INDEX', None),
+    ]
+    cold = build_spread_features(
+        'BTC/USD',
+        detrade_book=BookTicker('BTC-USD', 52080.0, 10.0, 52080.0, 10.0, now, 'DETRADE_INDEX'),
+        detrade_ticks=dt_ticks_short,
+        detrade_bars=[],
+        binance_book=bn_books[-1],
+        binance_depth=None,
+        binance_ticks=[],
+        binance_bars=[],
+        binance_books=bn_books,
+        now=now,
+    )
+    assert cold.relative_lead_bps == 0.0
+
+    # 2. NaN prices must be rejected cleanly
+    with pytest.raises(ValueError):
+        build_spread_features(
+            'BTC/USD',
+            detrade_book=None,
+            detrade_ticks=[],
+            detrade_bars=[],
+            binance_book=BookTicker('BTCUSDT', float('nan'), 1.0, float('nan'), 1.0, now, 'BINANCE_SPOT'),
+            binance_depth=None,
+            binance_ticks=[],
+            binance_bars=[],
+            now=now,
+        )
+
+    # 3. Balanced live book (obi_l5 == 0.0, binance_mid present) must NOT be misread as offline in Mode 1
+    opts = [SpreadContractOption('BTC/USD', 30, 5.0, 115.0, 115.0)]
+    balanced = SpreadFeatures(
+        game_market='BTC/USD', binance_symbol='BTCUSDT', entry_price=53000.0,
+        binance_mid=53000.0, binance_microprice=53000.0, detrade_price=53000.0,
+        relative_lead_bps=0.0, obi_l5=0.0, tfi_5s=-0.20, tfi_2s=-0.40,
+        delta_2s_bps=-0.50, delta_5s_bps=1.0, delta_15s_bps=6.0, delta_30s_bps=7.0,
+        fractal_efficiency=0.6, ema_trend='BULLISH',
+        realized_15s_move=20.0, realized_30s_move=30.0, realized_60s_move=45.0,
+        crowd_up_ratio=None, range_30s_bps=8.0,
+    )
+    assert evaluate_spread_signal(balanced, options=opts).direction == SignalDirection.NO_TRADE
+
+    # 4. Even maximum Dual-Feed bull score (obi+tfi+lead+basis = 9) MUST be hard-vetoed by Anti-Chase!
+    chasing_dual = SpreadFeatures(
+        **{
+            **balanced.to_dict(),
+            'obi_l5': 0.65, 'tfi_5s': 0.70, 'tfi_2s': 0.60,
+            'relative_lead_bps': 1.10, 'basis_dislocation_bps': 0.60,
+            'delta_2s_bps': 0.80, 'delta_5s_bps': 2.5, 'delta_15s_bps': 6.0, 'delta_30s_bps': 8.0,
+        }
+    )
+    assert evaluate_spread_signal(chasing_dual, options=opts).direction == SignalDirection.NO_TRADE
+
+    # 5. High bull score (7) MUST be hard-vetoed by Falling-Knife Defense!
+    knife_dual = SpreadFeatures(
+        **{
+            **balanced.to_dict(),
+            'obi_l5': 0.65, 'tfi_5s': 0.70, 'tfi_2s': 0.60,
+            'relative_lead_bps': 0.45, 'basis_dislocation_bps': 0.20,
+            'delta_2s_bps': 0.10, 'delta_5s_bps': -0.80, 'delta_15s_bps': -1.50, 'delta_30s_bps': -2.0,
+        }
+    )
+    assert evaluate_spread_signal(knife_dual, options=opts).direction == SignalDirection.NO_TRADE

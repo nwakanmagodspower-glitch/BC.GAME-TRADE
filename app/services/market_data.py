@@ -313,7 +313,7 @@ class MicrostructureDataCache:
         self,
         book_history_size: int = 1200,
         depth_history_size: int = 500,
-        trade_history_size: int = 10000,
+        trade_history_size: int = 25000,
         book_history_min_interval_seconds: float = 0.10,
     ):
         self._latest_book: dict[str, BookTicker] = {}
@@ -425,18 +425,44 @@ class MicrostructureDataCache:
         now = reference_time or datetime.now(timezone.utc)
         skew = timedelta(seconds=settings.market_data_future_skew_seconds)
         future_limit = now + skew
+        cutoff = now - timedelta(seconds=trade_lookback_seconds)
         async with self._lock:
             live_book = self._latest_book.get(sym)
-            books = [b for b in self._book_tickers.get(sym, ()) if b.event_time <= future_limit]
-            depths = [d for d in self._depth_snapshots.get(sym, ()) if d.event_time <= future_limit]
-            trades = [t for t in self._trades.get(sym, ()) if t.event_time <= future_limit]
+            books = self._book_tickers.get(sym)
+            depths = self._depth_snapshots.get(sym)
+            trades_deque = self._trades.get(sym)
+
+            latest_book = None
+            if live_book is not None and live_book.event_time <= future_limit:
+                latest_book = live_book
+            elif books:
+                for b in reversed(books):
+                    if b.event_time <= future_limit:
+                        latest_book = b
+                        break
+
+            latest_depth = None
+            if depths:
+                for d in reversed(depths):
+                    if d.event_time <= future_limit:
+                        latest_depth = d
+                        break
+
+            # O(window) tail scan so 25k-trade flash-crash buffers never stall the asyncio lock
+            recent_rev: list[MarketTick] = []
+            if trades_deque:
+                for t in reversed(trades_deque):
+                    if t.event_time < cutoff:
+                        break
+                    if t.event_time <= future_limit:
+                        recent_rev.append(t)
+            recent_rev.reverse()
+            recent_trades = tuple(recent_rev)
+
             agg = self._bar_aggregators[sym]
             bars_5s = tuple(agg.get_bars_with_forming(limit=60))
             last_5s = bars_5s[-1] if bars_5s else agg.get_last_closed_bar()
             metrics_5s = agg.get_metrics()
-
-        latest_book = live_book if (live_book is not None and live_book.event_time <= future_limit) else (books[-1] if books else None)
-        latest_depth = depths[-1] if depths else None
 
         book_age = max(0.0, (now - latest_book.event_time).total_seconds()) if latest_book else None
         depth_age = max(0.0, (now - latest_depth.event_time).total_seconds()) if latest_depth else None
@@ -453,9 +479,6 @@ class MicrostructureDataCache:
             and depth_age is not None
             and depth_age <= max_depth_age_seconds
         )
-
-        cutoff = now - timedelta(seconds=trade_lookback_seconds)
-        recent_trades = tuple(t for t in trades if t.event_time >= cutoff)
 
         return MicrostructureSnapshot(
             symbol=sym,

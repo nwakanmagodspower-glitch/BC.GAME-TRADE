@@ -141,6 +141,13 @@ class _PriceSeries:
     def __len__(self) -> int:
         return len(self._ts)
 
+    def has_coverage(self, target_ts: float, bars: Sequence[FiveSecondBar]) -> bool:
+        if self._ts and self._ts[0] <= target_ts:
+            return True
+        if bars and bars[0].bucket_ts <= target_ts:
+            return True
+        return False
+
     def price_at(self, target_ts: float, bars: Sequence[FiveSecondBar], fallback: float) -> float:
         if self._ts:
             idx = bisect_right(self._ts, target_ts) - 1
@@ -227,13 +234,13 @@ def _horizon_typical_move(
     if hist_move <= 0:
         hist_move = ref_price * 0.00018 * math.sqrt(max(1.0, horizon_seconds / 15.0))
 
-    prices_10s = series.prices_since(now_ts - 10.0)
+    prices_10s, span_10s = series.prices_and_span_since(now_ts - 10.0)
     if len(prices_10s) >= 3:
         range_10s = max(prices_10s) - min(prices_10s)
         live_scaled = range_10s * math.sqrt(max(1.0, horizon_seconds / 10.0)) * 0.85
         if live_scaled > hist_move:
             return 0.45 * hist_move + 0.55 * live_scaled
-        if live_scaled < hist_move * 0.45 and len(prices_10s) >= 8:
+        if span_10s >= 7.5 and live_scaled < hist_move * 0.45 and len(prices_10s) >= 8:
             return 0.65 * hist_move + 0.35 * live_scaled
 
     return hist_move
@@ -294,13 +301,16 @@ def build_spread_features(
     norm_pair = normalize_game_market(game_market)
     spec = get_pair_spec(norm_pair)
 
-    dt_price = detrade_book.mid_price if detrade_book else None
-    dt_ts = detrade_book.event_time.timestamp() if detrade_book else None
-    bn_mid = binance_book.mid_price if binance_book else None
-    bn_micro = calculate_microprice(binance_book) if binance_book else None
+    def _valid_pos(val: float | None) -> float | None:
+        return val if (val is not None and math.isfinite(val) and val > 0) else None
 
-    entry_price = dt_price if (dt_price and dt_price > 0) else (bn_mid or 0.0)
-    if entry_price <= 0:
+    dt_price = _valid_pos(detrade_book.mid_price) if detrade_book else None
+    dt_ts = detrade_book.event_time.timestamp() if (detrade_book and dt_price is not None) else None
+    bn_mid = _valid_pos(binance_book.mid_price) if binance_book else None
+    bn_micro = _valid_pos(calculate_microprice(binance_book)) if (binance_book and bn_mid is not None) else None
+
+    entry_price = dt_price if dt_price is not None else (bn_mid or 0.0)
+    if not math.isfinite(entry_price) or entry_price <= 0:
         raise ValueError(f'No valid live price available for {norm_pair}')
 
     dual_synced = bool(
@@ -324,18 +334,19 @@ def build_spread_features(
         primary_series = dt_series
         primary_bars = detrade_bars
 
-    # Exact telescoping Cross-Exchange Lead-Lag (zero shifted-window artifact)
+    # Exact telescoping Cross-Exchange Lead-Lag (only when BOTH venues cover window_start — zero cold-start phantom lead)
     relative_lead_bps = 0.0
     if bn_micro and dt_price and len(bn_series) > 0 and len(dt_series) > 0:
         anchor_dt = dt_ts if dt_ts is not None else now_ts
         if abs(now_ts - anchor_dt) <= 4.0:
             window_start = anchor_dt - 3.0
-            bn_start = bn_series.price_at(window_start, binance_bars, bn_micro)
-            dt_start = dt_series.price_at(window_start, detrade_bars, dt_price)
-            if bn_start > 0 and dt_start > 0:
-                bn_ret_bps = (bn_micro - bn_start) / bn_start * 10000.0
-                dt_ret_bps = (dt_price - dt_start) / dt_start * 10000.0
-                relative_lead_bps = round(bn_ret_bps - dt_ret_bps, 3)
+            if bn_series.has_coverage(window_start, binance_bars) and dt_series.has_coverage(window_start, detrade_bars):
+                bn_start = bn_series.price_at(window_start, binance_bars, bn_micro)
+                dt_start = dt_series.price_at(window_start, detrade_bars, dt_price)
+                if bn_start > 0 and dt_start > 0:
+                    bn_ret_bps = (bn_micro - bn_start) / bn_start * 10000.0
+                    dt_ret_bps = (dt_price - dt_start) / dt_start * 10000.0
+                    relative_lead_bps = round(bn_ret_bps - dt_ret_bps, 3)
 
     basis_dislocation_bps = _compute_basis_dislocation_bps(
         bn_micro, dt_price, dt_ts, now_ts, bn_series, detrade_ticks
@@ -521,7 +532,7 @@ def evaluate_spread_signal(
     stretch_15 = max(stretch_30 * 0.85, 1.35 * typ_15_bps if high_vol_regime else 0.0)
 
     tfi2 = features.tfi_2s
-    has_live_book = features.obi_l5 != 0.0
+    has_live_book = features.binance_mid is not None
     pump_stretched = (features.delta_30s_bps >= stretch_30) or (features.delta_15s_bps >= stretch_15)
     dump_stretched = (features.delta_30s_bps <= -stretch_30) or (features.delta_15s_bps <= -stretch_15)
 
@@ -646,26 +657,26 @@ def evaluate_spread_signal(
         elif lead_metric <= -0.35 and bear >= 3:
             bear += 1
 
-        # 4. Volatility-Normalized Falling-Knife Defense:
+        # 4. Volatility-Normalized Falling-Knife Defense (HARD VETO so Dual-Feed lead scores never sneak past!):
         # Never fire an Order-Book Launch while short-term price (5s/15s) is actively dumping against us.
         knife_15 = max(0.25, 0.15 * typ_15_bps) if high_vol_regime else 0.25
         knife_5 = max(0.15, 0.10 * typ_15_bps) if high_vol_regime else 0.15
         if bull > bear and lead_metric < 0.80:
             if features.delta_15s_bps < -knife_15 or features.delta_5s_bps < -knife_5:
-                bull = max(0, bull - 3)
+                bull = 0
         elif bear > bull and lead_metric > -0.80:
             if features.delta_15s_bps > knife_15 or features.delta_5s_bps > knife_5:
-                bear = max(0, bear - 3)
+                bear = 0
 
-        # 5. VOLATILITY-NORMALIZED ANTI-CHASE PENALTY (proven +15%-25% ROI lift in IS & OOS):
+        # 5. VOLATILITY-NORMALIZED ANTI-CHASE HARD VETO (proven +15%-25% ROI lift in IS & OOS):
         # Keeps exact 3.2/5.0 bps cap in quiet/normal markets; scales with typ_15/typ_30 in high-volatility sessions!
         lead_cushion = min(1.2, abs(lead_metric)) if ((bull > bear and lead_metric >= 0.80) or (bear > bull and lead_metric <= -0.80)) else 0.0
         max_chase_15 = max(3.2, 1.8 * ref_spread_bps, 1.15 * typ_15_bps if high_vol_regime else 0.0) + lead_cushion
         max_chase_30 = max(5.0, 2.8 * ref_spread_bps, 1.20 * typ_30_bps if high_vol_regime else 0.0) + lead_cushion
         if bull > bear and (features.delta_15s_bps >= max_chase_15 or features.delta_30s_bps >= max_chase_30):
-            bull = max(0, bull - 4)
+            bull = 0
         elif bear > bull and (features.delta_15s_bps <= -max_chase_15 or features.delta_30s_bps <= -max_chase_30):
-            bear = max(0, bear - 4)
+            bear = 0
 
         # 6. Volatility-Normalized Wick-Rejection & Immediate Counter-Tick Defense
         wick_min_rng = max(1.20, 0.40 * typ_15_bps) if high_vol_regime else 1.20

@@ -64,7 +64,12 @@ class SignalLifecycleService:
         # Check authoritative DeTrade Composite Index first (actual Spread settlement index)
         dt_snap = detrade_observer.get_index_snapshot(pair, max_age_seconds=6.0)
         if dt_snap and dt_snap.book_ticker and dt_snap.book_ticker.event_time >= expiry_at and current <= deadline:
-            close_price = dt_snap.book_ticker.mid_price
+            # Prefer the earliest DeTrade 500ms tick at/after expiry_at for exact settlement alignment
+            expiry_tick = next(
+                (t for t in (getattr(dt_snap, 'recent_ticks', None) or ()) if t.event_time >= expiry_at and t.event_time <= deadline),
+                None,
+            )
+            close_price = expiry_tick.price if expiry_tick is not None else dt_snap.book_ticker.mid_price
             signal.reference_expiry_price = close_price
             spread = float(signal.spread_value or 0.0)
             entry = float(signal.reference_entry_price)

@@ -154,7 +154,7 @@ class SignalIntelligenceService:
             binance_symbol,
             max_book_age_seconds=max_age,
             max_depth_age_seconds=max_age + 2.0,
-            trade_lookback_seconds=max(35.0, float(settings.signal_trade_flow_lookback_seconds)),
+            trade_lookback_seconds=10.0,
             reference_time=None,
         )
         binance_books = await market_data_service.microstructure_cache.get_book_history(
@@ -352,7 +352,7 @@ class SignalIntelligenceService:
                     spec.binance_symbol,
                     max_book_age_seconds=max_age,
                     max_depth_age_seconds=max_age + 2.0,
-                    trade_lookback_seconds=max(35.0, float(settings.signal_trade_flow_lookback_seconds)),
+                    trade_lookback_seconds=10.0,
                     reference_time=None,
                 )
                 dt_book = dt_ms.book_ticker if (dt_ms and dt_ms.is_fresh) else None

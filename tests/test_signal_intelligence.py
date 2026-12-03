@@ -48,7 +48,7 @@ async def test_signal_intelligence_scans_supported_spread_pairs_and_coalesces(mo
         MarketTick('XRP-USD', 2.4496, 10.0, now - timedelta(seconds=4), 'DETRADE_INDEX', False),
         MarketTick('XRP-USD', 2.4500, 10.0, now, 'DETRADE_INDEX', False),
     ]
-    dt_bars = _make_bars(2.4450, 0.0004)
+    dt_bars = _make_bars(2.4496, 0.00005)
     dt_snap = SimpleNamespace(is_fresh=True, book_ticker=dt_book, recent_ticks=dt_ticks, bars_5s=dt_bars)
 
     bn_book = BookTicker('XRPUSDT', 2.4508, 5000.0, 2.4509, 1000.0, now, 'BINANCE_SPOT')
@@ -60,9 +60,9 @@ async def test_signal_intelligence_scans_supported_spread_pairs_and_coalesces(mo
         provider='BINANCE_SPOT',
     )
     bn_ticks = [
-        MarketTick('XRPUSDT', 2.4480, 100.0, now - timedelta(seconds=16), 'BINANCE_SPOT', False),
-        MarketTick('XRPUSDT', 2.4492, 120.0, now - timedelta(seconds=5), 'BINANCE_SPOT', False),
-        MarketTick('XRPUSDT', 2.4498, 150.0, now - timedelta(seconds=3), 'BINANCE_SPOT', False),
+        MarketTick('XRPUSDT', 2.4502, 100.0, now - timedelta(seconds=16), 'BINANCE_SPOT', False),
+        MarketTick('XRPUSDT', 2.4503, 120.0, now - timedelta(seconds=5), 'BINANCE_SPOT', False),
+        MarketTick('XRPUSDT', 2.4504, 150.0, now - timedelta(seconds=3), 'BINANCE_SPOT', False),
         MarketTick('XRPUSDT', 2.4509, 250.0, now - timedelta(milliseconds=300), 'BINANCE_SPOT', False),
     ]
     bn_snap = SimpleNamespace(

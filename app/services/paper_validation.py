@@ -65,9 +65,21 @@ class PaperValidationService:
             elif s.status == SignalStatus.TIE:
                 ties += 1
             elif s.reference_entry_price is not None and s.reference_expiry_price is not None:
-                entry = s.reference_entry_price
-                expiry = s.reference_expiry_price
-                if expiry == entry:
+                entry = float(s.reference_entry_price)
+                expiry = float(s.reference_expiry_price)
+                spread = float(s.spread_value or 0.0)
+                if spread > 0.0:
+                    if s.direction == SignalDirection.UP:
+                        if expiry >= round(entry + spread, 12):
+                            wins += 1
+                        else:
+                            losses += 1
+                    elif s.direction == SignalDirection.DOWN:
+                        if expiry <= round(entry - spread, 12):
+                            wins += 1
+                        else:
+                            losses += 1
+                elif expiry == entry:
                     ties += 1
                 elif s.direction == SignalDirection.UP:
                     if expiry > entry:
