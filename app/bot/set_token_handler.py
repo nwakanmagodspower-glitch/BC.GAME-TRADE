@@ -1,4 +1,4 @@
-"""Owner-only /set_token command handler for 7-day DeTrade High/Low Spread JWTs."""
+"""Owner-only /set_token command handler for 7-day DeTrade Classic High Low JWTs."""
 from __future__ import annotations
 
 from telegram import Update

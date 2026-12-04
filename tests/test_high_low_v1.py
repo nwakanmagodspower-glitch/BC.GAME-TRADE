@@ -274,3 +274,448 @@ def test_market_closed_and_payout_too_low_cards_format_cleanly():
     txt_p = signal_views.format_signal(sig_pay)
     assert '⚠️ NO TRADE — Payout Protection Active' in txt_p
     assert '+55%' in txt_p
+
+
+def test_okx_swap_ct_val_scaling_prevents_100x_cap_distortion():
+    from app.integrations.market_data.composite_book import parse_okx_book_levels
+
+    # 500 BTC-USDT-SWAP contracts = 5.0 BTC ($250k), NOT 500 BTC ($25M clamped to $1M!)
+    bids_scaled = parse_okx_book_levels('BTC-USDT-SWAP', [['50000', '500']])
+    asks_scaled = parse_okx_book_levels('BTC-USDT-SWAP', [['50001', '50']])
+    assert bids_scaled == [(50000.0, 5.0)]
+    assert asks_scaled == [(50001.0, 0.5)]
+    _, _, obi_scaled = compute_exp_weighted_obi(bids_scaled, asks_scaled)
+    assert obi_scaled > 0.75
+
+    # Without ctVal scaling both sides would slam into $1M cap and flatten OBI to ~0
+    _, _, obi_raw_bug = compute_exp_weighted_obi([(50000.0, 500.0)], [(50001.0, 50.0)])
+    assert abs(obi_raw_bug) < 0.01
+
+    # SOL-USDT-SWAP (ctVal=1.0) and spot BTC-USDT stay 1:1
+    assert parse_okx_book_levels('SOL-USDT-SWAP', [['60', '200']]) == [(60.0, 200.0)]
+    assert parse_okx_book_levels('BTC-USDT', [['50000', '2.5']]) == [(50000.0, 2.5)]
+
+
+def test_bybit_local_book_snapshot_delta_delete_reset_and_cross():
+    from app.integrations.market_data.composite_book import _BybitLocalBook
+
+    lb = _BybitLocalBook()
+    # Ignore delta arriving before initial snapshot
+    b, a, reset = lb.apply('delta', {'u': 5, 'b': [['100', '1']], 'a': [['101', '1']]})
+    assert b == [] and a == [] and not reset
+
+    # Initial snapshot
+    b, a, reset = lb.apply(
+        'snapshot',
+        {'u': 10, 'b': [['99', '2'], ['100', '3']], 'a': [['102', '4'], ['101', '5']]},
+    )
+    assert b == [(100.0, 3.0), (99.0, 2.0)]
+    assert a == [(101.0, 5.0), (102.0, 4.0)]
+    assert not reset
+
+    # Delta: delete 100 bid, update 101 ask, insert 99.5 bid
+    b, a, reset = lb.apply(
+        'delta',
+        {'u': 11, 'b': [['100', '0'], ['99.5', '7']], 'a': [['101', '9']]},
+    )
+    assert b == [(99.5, 7.0), (99.0, 2.0)]
+    assert a == [(101.0, 9.0), (102.0, 4.0)]
+    assert not reset
+
+    # Server reset (u == 1) replaces old book completely
+    b, a, reset = lb.apply('delta', {'u': 1, 'b': [['200', '1']], 'a': [['201', '2']]})
+    assert b == [(200.0, 1.0)] and a == [(201.0, 2.0)] and not reset
+
+    # 3 consecutive crossed delta updates trigger reconnect/resync flag
+    for expected_reset in (False, False, True):
+        _, _, reset = lb.apply('delta', {'u': 2, 'b': [['202', '1']], 'a': []})
+        assert reset is expected_reset
+
+
+def test_unified_spot_history_no_jitter_and_external_obi_spoof_veto():
+    svc = CompositeOrderBookService()
+    t0 = 2000.0
+    # Feed static spot offset between Binance (50000) and OKX/Bybit (50010); reverse call order at t1!
+    svc.record_venue_book('okx_spot', 'BTC/USD', [(50009.5, 2.0)], [(50010.5, 2.0)], now_mono=t0)
+    svc.record_venue_book('bybit_spot', 'BTC/USD', [(50009.5, 2.0)], [(50010.5, 2.0)], now_mono=t0)
+    svc.record_spot_mid('BTC/USD', 50000.0, now_mono=t0)  # median is STILL 50010, NOT overwritten to 50000!
+    svc.record_venue_book('binance_fut', 'BTC/USD', [(50019.5, 2.0)], [(50020.5, 2.0)], now_mono=t0)
+
+    t1 = t0 + 3.1
+    svc.record_spot_mid('BTC/USD', 50000.0, now_mono=t1)
+    svc.record_venue_book('okx_spot', 'BTC/USD', [(50009.5, 1.0)], [(50010.5, 2.0)], now_mono=t1)
+    svc.record_venue_book('bybit_spot', 'BTC/USD', [(50009.5, 1.0)], [(50010.5, 2.0)], now_mono=t1)
+    svc.record_venue_book('binance_fut', 'BTC/USD', [(50019.5, 1.0)], [(50020.5, 2.0)], now_mono=t1)
+    svc.record_venue_book('okx_swap', 'BTC/USD', [(50019.5, 1.0)], [(50020.5, 2.0)], now_mono=t1)
+    svc.record_venue_book('bybit_fut', 'BTC/USD', [(50019.5, 1.0)], [(50020.5, 2.0)], now_mono=t1)
+
+    # Massive fake Binance Spot wall (+0.95) while ALL 5 other venues lean bearish (-0.333 each)
+    snap = svc.get_snapshot('BTC/USD', binance_spot_mid=50000.0, binance_spot_obi=0.95, now_mono=t1)
+    assert snap.futures_lead_bps == pytest.approx(0.0, abs=0.05)
+    assert snap.includes_binance_spot is True
+    assert snap.external_venue_count == 5
+    assert snap.external_obi is not None and snap.external_obi < -0.30
+    # Composite OBI pulled close to 0 by Binance's own wall (previously bypassed spoof check!)
+    assert snap.composite_obi > -0.05
+
+    spoof_feat = SpreadFeatures(
+        game_market='BTC/USD',
+        binance_symbol='BTCUSDT',
+        entry_price=50000.0,
+        binance_mid=50000.0,
+        binance_microprice=50000.0,
+        detrade_price=50000.0,
+        relative_lead_bps=0.2,
+        obi_l5=0.95,
+        tfi_5s=0.60,
+        tfi_2s=0.45,
+        delta_2s_bps=0.1,
+        delta_5s_bps=0.3,
+        delta_15s_bps=0.4,
+        delta_30s_bps=0.5,
+        fractal_efficiency=0.7,
+        ema_trend='BULLISH',
+        realized_15s_move=12.0,
+        realized_30s_move=20.0,
+        realized_60s_move=30.0,
+        crowd_up_ratio=50.0,
+        range_30s_bps=4.0,
+        range_60s_bps=6.0,
+        composite_obi=snap.composite_obi,
+        external_obi=snap.external_obi,
+        external_venue_count=snap.external_venue_count,
+        composite_includes_binance=True,
+        fresh_venue_count=6,
+        venue_agreement=snap.venue_agreement,
+    )
+    assert evaluate_spread_signal(spoof_feat, options=list(BASELINE_SPREAD_OPTIONS['BTC/USD'])).direction == SignalDirection.NO_TRADE
+
+
+@pytest.mark.asyncio
+async def test_settle_if_due_waits_for_detrade_before_deadline_even_with_binance_tick(monkeypatch):
+    engine = create_engine('sqlite+pysqlite:///:memory:')
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    expiry = datetime(2026, 12, 4, 15, 0, 30, tzinfo=timezone.utc)
+    just_after = expiry + timedelta(milliseconds=200)
+    past_deadline = expiry + timedelta(seconds=7)
+
+    with Session() as db:
+        sig = Signal(
+            market='BTC/USD',
+            product='BC_HIGH_LOW',
+            direction=SignalDirection.UP,
+            status=SignalStatus.ACTIVE,
+            strategy_version='HIGH_LOW_V1',
+            delay_seconds=30,
+            spread_value=0.0,
+            payout_pct=85.0,
+            reference_entry_price=50000.0,
+            target_price=50000.0,
+            entry_at=expiry - timedelta(seconds=30),
+            expiry_at=expiry,
+            features_snapshot={},
+        )
+        db.add(sig)
+        db.commit()
+        db.refresh(sig)
+
+        # DeTrade 500ms tick hasn't crossed expiry yet, while Binance already has a tick at expiry+100ms
+        dt_old = SimpleNamespace(
+            book_ticker=BookTicker('BTCUSDT', 50002.0, 10.0, 50002.0, 10.0, expiry - timedelta(milliseconds=100), 'DETRADE_INDEX'),
+            recent_ticks=(),
+        )
+        async def fake_bn_snap(_sym, _age):
+            return SimpleNamespace(fresh=True, price=50005.0, event_time=expiry + timedelta(milliseconds=100), provider='BINANCE_SPOT')
+
+        monkeypatch.setattr(signal_lifecycle.detrade_observer, 'get_index_snapshot', lambda *_a, **_k: dt_old)
+        monkeypatch.setattr(signal_lifecycle.market_data_service.cache, 'get_snapshot', fake_bn_snap)
+
+        # Must stay ACTIVE while inside the 5s settlement window!
+        mid_sig = await SignalLifecycleService(db).settle_if_due(sig, now=just_after)
+        assert mid_sig.status == SignalStatus.ACTIVE
+
+        # Once DeTrade's next 500ms tick arrives inside the window -> settles WIN
+        dt_close_tick = MarketTick('BTCUSDT', 50004.0, 1.0, expiry + timedelta(milliseconds=350), 'DETRADE_INDEX', False)
+        dt_ready = SimpleNamespace(
+            book_ticker=BookTicker('BTCUSDT', 50004.0, 10.0, 50004.0, 10.0, expiry + timedelta(milliseconds=350), 'DETRADE_INDEX'),
+            recent_ticks=(dt_close_tick,),
+        )
+        monkeypatch.setattr(signal_lifecycle.detrade_observer, 'get_index_snapshot', lambda *_a, **_k: dt_ready)
+        done_sig = await SignalLifecycleService(db).settle_if_due(sig, now=expiry + timedelta(milliseconds=500))
+        assert done_sig.status == SignalStatus.WIN
+
+        # Separate signal past full deadline -> expires with clean High Low message (no 'Spread')
+        sig2 = Signal(
+            market='BTC/USD',
+            product='BC_HIGH_LOW',
+            direction=SignalDirection.UP,
+            status=SignalStatus.ACTIVE,
+            strategy_version='HIGH_LOW_V1',
+            delay_seconds=30,
+            spread_value=0.0,
+            payout_pct=85.0,
+            reference_entry_price=50000.0,
+            target_price=50000.0,
+            entry_at=expiry - timedelta(seconds=30),
+            expiry_at=expiry,
+            features_snapshot={},
+        )
+        db.add(sig2)
+        db.commit()
+        db.refresh(sig2)
+        monkeypatch.setattr(signal_lifecycle.detrade_observer, 'get_index_snapshot', lambda *_a, **_k: dt_old)
+        exp_sig = await SignalLifecycleService(db).settle_if_due(sig2, now=past_deadline)
+        assert exp_sig.status == SignalStatus.EXPIRED
+        assert 'High Low' in (exp_sig.status_reason or '')
+        assert 'Spread' not in (exp_sig.status_reason or '')
+
+
+def test_dead_flat_frozen_market_asymmetric_payout_and_confirmed_vs_strong():
+    btc_opts = list(BASELINE_SPREAD_OPTIONS['BTC/USD'])
+
+    # Freshly frozen live market (live_rng == 0.0) blocked even if stale historical move is large
+    frozen = SpreadFeatures(
+        game_market='BTC/USD',
+        binance_symbol='BTCUSDT',
+        entry_price=50000.0,
+        binance_mid=50000.0,
+        binance_microprice=50000.0,
+        detrade_price=50000.0,
+        relative_lead_bps=0.0,
+        obi_l5=-0.40,
+        tfi_5s=-0.30,
+        tfi_2s=-0.30,
+        delta_2s_bps=0.0,
+        delta_5s_bps=0.0,
+        delta_15s_bps=5.0,
+        delta_30s_bps=6.0,
+        fractal_efficiency=0.5,
+        ema_trend='NEUTRAL',
+        realized_15s_move=20.0,
+        realized_30s_move=35.0,
+        realized_60s_move=50.0,
+        crowd_up_ratio=50.0,
+        range_10s_bps=0.0,
+        range_15s_bps=0.0,
+        range_30s_bps=0.0,
+        range_60s_bps=0.0,
+        has_live_range_sample=True,
+    )
+    dec_frozen = evaluate_spread_signal(frozen, options=btc_opts)
+    assert dec_frozen.direction == SignalDirection.NO_TRADE
+    assert dec_frozen.quality == 'DEAD_FLAT'
+
+    # Asymmetric payout: UP=+68% (<75%), DOWN=+85% -> bullish UP setup must report PAYOUT_TOO_LOW, not DEAD_FLAT
+    bull_feat = SpreadFeatures(
+        game_market='BTC/USD',
+        binance_symbol='BTCUSDT',
+        entry_price=50000.0,
+        binance_mid=50000.0,
+        binance_microprice=50000.0,
+        detrade_price=50000.0,
+        relative_lead_bps=0.0,
+        obi_l5=0.45,
+        tfi_5s=0.35,
+        tfi_2s=0.30,
+        delta_2s_bps=0.4,
+        delta_5s_bps=-1.0,
+        delta_15s_bps=-5.5,
+        delta_30s_bps=-6.5,
+        fractal_efficiency=0.5,
+        ema_trend='NEUTRAL',
+        realized_15s_move=15.0,
+        realized_30s_move=25.0,
+        realized_60s_move=40.0,
+        crowd_up_ratio=45.0,
+        range_30s_bps=8.0,
+        range_60s_bps=12.0,
+        has_live_range_sample=True,
+    )
+    asym_opts = [SpreadContractOption('BTC/USD', 30, 0.0, high_odds_pct=68.0, low_odds_pct=85.0)]
+    dec_asym = evaluate_spread_signal(bull_feat, options=asym_opts)
+    assert dec_asym.direction == SignalDirection.NO_TRADE
+    assert dec_asym.quality == 'PAYOUT_TOO_LOW'
+
+    # Baseline Mode 1B (|obi|=0.20, no extra bonuses) is CONFIRMED, not auto-inflated to STRONG
+    base_macro = SpreadFeatures(
+        game_market='BTC/USD',
+        binance_symbol='BTCUSDT',
+        entry_price=50000.0,
+        binance_mid=50000.0,
+        binance_microprice=50000.0,
+        detrade_price=50000.0,
+        relative_lead_bps=0.0,
+        obi_l5=-0.20,
+        tfi_5s=0.0,
+        tfi_2s=0.0,
+        delta_2s_bps=0.0,
+        delta_5s_bps=0.5,
+        delta_15s_bps=1.0,
+        delta_30s_bps=1.5,
+        delta_180s_bps=20.0,
+        fractal_efficiency=0.5,
+        ema_trend='NEUTRAL',
+        realized_15s_move=15.0,
+        realized_30s_move=25.0,
+        realized_60s_move=40.0,
+        crowd_up_ratio=55.0,
+        range_30s_bps=6.0,
+        range_60s_bps=12.0,
+        range_pos_60s=0.90,
+        has_live_range_sample=True,
+    )
+    dec_base = evaluate_spread_signal(base_macro, options=btc_opts)
+    assert dec_base.direction == SignalDirection.DOWN
+    assert dec_base.quality == 'CONFIRMED'
+
+
+def test_d180_bps_no_cross_venue_usdt_leak_when_binance_unavailable():
+    from app.integrations.market_data.base import Candle
+    from app.signals.spread_engine import build_spread_features
+
+    now = datetime(2026, 12, 4, 16, 0, 0, tzinfo=timezone.utc)
+    dt_book = BookTicker('BTCUSDT', 50000.0, 10.0, 50000.0, 10.0, now, 'DETRADE_INDEX')
+    candles = [
+        Candle(
+            symbol='BTCUSDT',
+            interval='1m',
+            open_time=now - timedelta(minutes=5 - i),
+            close_time=now - timedelta(minutes=4 - i),
+            open=50200.0,
+            high=50210.0,
+            low=50190.0,
+            close=50200.0,
+            volume=10.0,
+            quote_volume=502000.0,
+            trade_count=50,
+            taker_buy_base_volume=5.0,
+            taker_buy_quote_volume=251000.0,
+            closed=True,
+            provider='BINANCE_SPOT',
+        )
+        for i in range(5)
+    ]
+    feats = build_spread_features(
+        'BTC/USD',
+        detrade_book=dt_book,
+        detrade_ticks=(),
+        detrade_bars=(),
+        binance_book=None,
+        binance_depth=None,
+        binance_ticks=(),
+        binance_bars=(),
+        binance_candles=candles,
+        now=now,
+    )
+    assert feats.d180_bps == 0.0 if hasattr(feats, 'd180_bps') else feats.delta_180s_bps == 0.0
+
+
+@pytest.mark.asyncio
+async def test_ui_channel_gate_no_reply_keyboard_crash_pair_selector_and_hl_status(monkeypatch):
+    from pathlib import Path
+    from telegram import ReplyKeyboardMarkup
+    from app.bot import handlers, spread_status_handler
+    from app.integrations.detrade_spread import spread_odds_registry
+
+    engine = create_engine('sqlite+pysqlite:///:memory:')
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    with Session() as db:
+        u = User(telegram_user_id=777, status=UserStatus.APPROVED, preferred_pair='BTC/USD')
+        db.add(u)
+        db.commit()
+        db.refresh(u)
+
+        sent: list[str] = []
+        class FakeChat:
+            async def send_message(self, text, **_kw):
+                sent.append(text)
+        await handlers._send_pair_selector(FakeChat(), db, u)
+        assert sent and '_(' not in sent[0] and ')_' not in sent[0]
+
+    # channel_gate_callback for APPROVED user must NOT pass ReplyKeyboardMarkup into edit_message_text
+    monkeypatch.setattr(handlers, 'SessionLocal', Session)
+    async def always_member(_b, _uid):
+        return True
+    monkeypatch.setattr(handlers, 'check_channel_membership', always_member)
+
+    edit_calls: list[dict] = []
+    bot_sends: list[dict] = []
+
+    class FakeQuery:
+        from_user = SimpleNamespace(id=777, username='trader', first_name='Test')
+        message = None
+        async def answer(self, *_a, **_kw):
+            pass
+        async def edit_message_text(self, text, reply_markup=None):
+            assert not isinstance(reply_markup, ReplyKeyboardMarkup)
+            edit_calls.append({'text': text, 'reply_markup': reply_markup})
+
+    class FakeBot:
+        async def send_message(self, chat_id, text, reply_markup=None):
+            bot_sends.append({'chat_id': chat_id, 'text': text, 'reply_markup': reply_markup})
+
+    await handlers.channel_gate_callback(
+        SimpleNamespace(callback_query=FakeQuery()),
+        SimpleNamespace(bot=FakeBot()),
+    )
+    assert len(edit_calls) == 1
+    assert len(bot_sends) == 1
+    assert isinstance(bot_sends[0]['reply_markup'], ReplyKeyboardMarkup)
+
+    # /hl_status layout check (clean HTML, blank line, no duplicated pair name, extreme-only 1m tag)
+    monkeypatch.setattr(spread_status_handler.settings, 'owner_telegram_id', 777)
+    future_ms = int((datetime.now(timezone.utc) + timedelta(hours=2)).timestamp() * 1000)
+    spread_odds_registry.update_symbol_status('BTC/USD', online=True, order_enabled=False, allow_trade_time_ms=future_ms)
+    try:
+        status_msgs: list[str] = []
+        class OwnerChat:
+            id = 777
+            type = 'private'
+            async def send_message(self, text, **_kw):
+                status_msgs.append(text)
+        await spread_status_handler.spread_status_command(
+            SimpleNamespace(effective_user=SimpleNamespace(id=777), effective_chat=OwnerChat()),
+            SimpleNamespace(),
+        )
+        assert status_msgs
+        msg = status_msgs[0]
+        assert '🛰️' in msg
+        assert '1m: +75% (extreme only)' in msg
+        assert 'BTC/USD is temporarily closed' not in msg
+        assert '\n\n🔹 <b>SOL/USD</b>' in msg
+    finally:
+        spread_odds_registry.update_symbol_status('BTC/USD', online=True, order_enabled=True, allow_trade_time_ms=None)
+
+    # Zero stale High/Low Spread strings across pre-lander, funnel DMs, CAPI, render.yaml, .env.example
+    root = Path(__file__).resolve().parent.parent
+    for rel in (
+        'static_lander/index.html',
+        'app/services/lead_funnel_scheduler.py',
+        'app/services/meta_capi.py',
+        'render.yaml',
+        '.env.example',
+        'README.md',
+    ):
+        txt = (root / rel).read_text(encoding='utf-8')
+        assert 'High/Low Spread' not in txt, f'Stale copy in {rel}'
+        assert 'BC_HIGH_LOW_SPREAD' not in txt, f'Stale product in {rel}'
+        assert 'SPREAD_BREAKOUT_V1' not in txt, f'Stale strategy in {rel}'
+        assert 'XRP' not in txt and 'DOGE' not in txt, f'Stale alt pair in {rel}'
+
+
+@pytest.mark.asyncio
+async def test_detrade_duplicate_rest_tick_does_not_mask_frozen_feed():
+    from app.integrations.detrade_observer import DeTradeObserver
+
+    obs = DeTradeObserver()
+    stale_ms = int((datetime.now(timezone.utc) - timedelta(seconds=12)).timestamp() * 1000)
+    assert await obs._ingest_kline_tick({'s': 'BTC-USD', 'p': '50000', 't': stale_ms}, source='REST_BOOTSTRAP')
+    orig_mono = obs.latest_ticks['BTC-USD']['received_monotonic'] - 8.0
+    obs.latest_ticks['BTC-USD']['received_monotonic'] = orig_mono
+
+    # Re-polling the exact same stale server timestamp must NOT refresh received_monotonic
+    await obs._ingest_kline_tick({'s': 'BTC-USD', 'p': '50000', 't': stale_ms}, source='REST_BOOTSTRAP')
+    assert obs.latest_ticks['BTC-USD']['received_monotonic'] == orig_mono
+    assert obs.get_index_snapshot('BTC/USD', max_age_seconds=6.0) is None

@@ -85,7 +85,13 @@ async def test_external_price_move_never_guesses_spread_win_or_loss(monkeypatch)
         spread_value=7.0,
         expiry_at=expiry,
     )
-    result = await SignalLifecycleService(DummyDB()).settle_if_due(sig, now=now)
+    # Inside the 5s settlement window: must remain ACTIVE waiting for DeTrade (never guess or expire early)
+    waiting = await SignalLifecycleService(DummyDB()).settle_if_due(sig, now=now)
+    assert waiting.status == SignalStatus.ACTIVE
+
+    # Once the settlement window elapses without DeTrade close: expire with diagnostic sample, never guess WIN/LOSS
+    past_deadline = expiry + timedelta(seconds=max(2, signal_lifecycle.settings.signal_settlement_window_seconds) + 1)
+    result = await SignalLifecycleService(DummyDB()).settle_if_due(sig, now=past_deadline)
     assert result.status == SignalStatus.EXPIRED
     assert result.reference_expiry_price == 120.0
     assert result.decision_reason == 'Original strategy rationale'

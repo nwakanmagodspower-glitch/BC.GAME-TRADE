@@ -12,7 +12,7 @@ from app.bot.signal_views import (
 )
 from app.core.config import get_settings
 from app.core.database import SessionLocal
-from app.integrations.detrade_spread import SUPPORTED_SPREAD_PAIRS
+from app.integrations.detrade_spread import SUPPORTED_SPREAD_PAIRS, spread_odds_registry
 from app.models.entities import OnboardingStep, User, UserStatus
 from app.services.admin_ops import AdminOpsService
 from app.services.meta_capi import meta_capi_service
@@ -41,13 +41,13 @@ async def _safe_edit_message_text(query, text: str, reply_markup=None) -> None:
         raise
 
 LOCKED_TERMINAL_TEXT = (
-    'See Today’s Live Profits Before You Trade 🇳🇬\n\n'
-    'Before you risk a single kobo or touch the bot, step inside our official VIP community.\n\n'
-    'Here is what is happening inside right now:\n'
-    '• 💰 Live Results & Payouts — Real screenshots of daily winning trades, bank withdrawal alerts, and member testimonials.\n'
+    'Step Inside Our Official VIP Trading Community 🇳🇬\n\n'
+    'Before you risk a single kobo or use the bot, explore how our zero-spread Classic High Low scanner works.\n\n'
+    'Here is what is inside:\n'
+    '• 📊 Live Community Updates — Real trade walkthroughs, session updates, and member feedback.\n'
     '• 📈 Classic High Low Signals (Zero Spread) — AI signals on BTC/USD (30s +85%, 2m +80%) & SOL/USD (15s +85%, 30s +80%).\n'
     '• 🎥 Step-by-Step Video Guides — Watch how our Two-Stage 👀 GET READY → 🟢 ENTER alerts work with zero spread.\n\n'
-    '👇 Tap below to step inside. Your AI High Low Terminal will automatically unlock the second you join!'
+    '👇 Tap below to step inside. Your AI High Low Terminal unlocks automatically once you join!'
 )
 
 
@@ -96,38 +96,38 @@ async def send_onboarding_welcome(bot, chat_id: int, user, db):
                 await bot.send_video(
                     chat_id=chat_id,
                     video=welcome_video,
-                    caption='🎥 Watch this 1-minute video to see how our Zero-Spread High Low AI signals work on BCGAME!',
+                    caption='🎥 Watch this 1-minute video to see how our Zero-Spread High Low AI signals work on BC.GAME!',
                 )
             except TypeError:
                 await bot.send_video(
                     video=welcome_video,
-                    caption='🎥 Watch this 1-minute video to see how our Zero-Spread High Low AI signals work on BCGAME!',
+                    caption='🎥 Watch this 1-minute video to see how our Zero-Spread High Low AI signals work on BC.GAME!',
                 )
         except Exception:
             pass
 
     first_name = getattr(user, 'first_name', None) or 'Trader'
     keyboard = [
-        [InlineKeyboardButton('🎯 ₦10,000 / day', callback_data='onboard:goal:10k')],
-        [InlineKeyboardButton('🎯 ₦25,000 / day', callback_data='onboard:goal:25k')],
-        [InlineKeyboardButton('🎯 ₦50,000+ / day', callback_data='onboard:goal:50k')],
+        [InlineKeyboardButton('🛡️ Conservative (Small Flat Stakes)', callback_data='onboard:goal:10k')],
+        [InlineKeyboardButton('⚖️ Balanced (Standard Flat Stakes)', callback_data='onboard:goal:25k')],
+        [InlineKeyboardButton('📈 Active (Larger Account)', callback_data='onboard:goal:50k')],
     ]
 
     text = (
         f'👋 Welcome {first_name}! 🇳🇬\n\n'
         '🤖 WHAT IS THIS SYSTEM?\n'
-        'This is a Multi-Exchange AI Scanner built specifically for BCGAME’s Classic High Low (Zero Spread) arena — locked to BTC/USD & SOL/USD.\n\n'
+        'This is a Multi-Exchange AI Scanner built specifically for BC.GAME’s Classic High Low (Zero Spread) arena — locked strictly to BTC/USD & SOL/USD.\n\n'
         '⚡ HOW CLASSIC HIGH LOW WORKS:\n'
-        '1️⃣ The AI tracks live order books across Binance Spot, Binance Futures, OKX & Bybit alongside DeTrade’s 500ms Composite Index.\n'
+        '1️⃣ The AI tracks 6 live L5 order books across Binance Spot, Binance Futures, OKX & Bybit alongside DeTrade’s 500ms Composite Index.\n'
         '2️⃣ When a setup starts building, you receive a calm 👀 GET READY pre-alert before the 🟢 UP or 🔴 DOWN trigger confirms.\n'
-        '3️⃣ ZERO SPREAD (0.00): Trades start the instant you tap and pay +80% to +85% profit if price finishes on your side!\n\n'
-        '💎 100% FREE VIP TRIAL:\n'
-        'Standard VIP access costs ₦50,000/month, but you can claim a 100% Free VIP Trial today with unlimited scans.\n\n'
+        '3️⃣ ZERO SPREAD (0.00): Trades start the instant you tap and pay +80% to +85% net profit when price finishes on your side.\n\n'
+        '💎 FREE VIP TRIAL:\n'
+        'Standard VIP access is ₦50,000/month, and new accounts can request a Free VIP Trial today with unlimited scans.\n\n'
         '💡 YOUR MONEY STAYS IN YOUR CONTROL:\n'
         'You do NOT pay any bot subscription fees upfront. '
-        'Your deposit remains 100% in your personal BCGAME account — trade with it and withdraw your profits to your Nigerian bank account anytime.\n\n'
+        'Your deposit stays 100% in your personal BC.GAME account — trade responsibly with flat stakes and withdraw anytime.\n\n'
         '━━━━━━━━━━━━━━━━━━━━━\n'
-        '🎯 Step 1: What is your daily profit goal?'
+        '🎯 Step 1 of 6: Choose your preferred trading style:'
     )
     markup = InlineKeyboardMarkup(keyboard)
     if hasattr(bot, 'send_message'):
@@ -157,12 +157,13 @@ async def _run_signal_scan(chat, db, user, *, switched_pair: str | None = None) 
     svc = UserSignalService(db)
     active_pair = switched_pair or svc.get_user_pair(user)
     watch_s = max(0.0, float(settings.signal_watch_max_seconds))
+    pair_open = spread_odds_registry.is_pair_online(active_pair)
     status_msg = None
-    if watch_s > 0.0:
+    if watch_s > 0.0 and pair_open:
         prefix = f'🪙 Switched to {active_pair} — match your BC.GAME High Low chart!\n' if switched_pair else ''
         try:
             status_msg = await chat.send_message(
-                f'{prefix}🔎 Scanning live {active_pair} across multi-exchange order books…\n'
+                f'{prefix}🔎 Scanning live {active_pair} across 6 exchange order books…\n'
                 f'Watching up to {int(watch_s)}s (you’ll see 👀 GET READY as a setup forms).'
             )
         except Exception:
@@ -208,8 +209,8 @@ async def _send_pair_selector(chat, db, user) -> None:
         f'🎯 Currently Locked Pair: {active_pair}\n\n'
         'Focused strictly on the 2 highest-payout real crypto pairs (zero spread):\n'
         '• ₿ BTC/USD — 30s (+85%) & 2m (+80% calm entries)\n'
-        '• ⚡ SOL/USD — 15s (+85%) & 30s (+80%)\n'
-        '_(Low-payout altcoins +15%–+65% and synthetic STONKS are excluded.)_',
+        '• ⚡ SOL/USD — 15s (+85%) & 30s (+80%)\n\n'
+        'Note: Low-payout altcoins (+15%–+65%) and synthetic STONKS are excluded.',
         reply_markup=build_pair_selector_keyboard(active_pair),
     )
 
@@ -217,20 +218,21 @@ async def _send_pair_selector(chat, db, user) -> None:
 async def _send_help(chat) -> None:
     await chat.send_message(
         'ℹ️ HOW IT WORKS — CLASSIC HIGH LOW (ZERO SPREAD)\n\n'
-        '⚡ BCGAME MULTI-EXCHANGE HIGH LOW GUIDE\n\n'
+        '⚡ BC.GAME MULTI-EXCHANGE HIGH LOW GUIDE\n\n'
         '1️⃣ MATCH YOUR TRADING PAIR\n'
         'Open BC.GAME High Low (bc.game/trading — NOT High/Low Spread). Choose BTC/USD (default) or tap 🪙 Switch Pair for SOL/USD.\n\n'
         '2️⃣ TWO-STAGE CALM ENTRY (👀 GET READY → 🟢 ENTER)\n'
-        'Tap ⚡ Scan High Low whenever you are ready. The bot watches Binance Spot, Binance Futures, OKX & Bybit alongside DeTrade’s 500ms index.\n'
+        'Tap ⚡ Scan High Low whenever you are ready. The bot watches 6 live L5 order books across Binance Spot, Binance Futures, OKX & Bybit alongside DeTrade’s 500ms index.\n'
         '• If a setup starts forming, you get a 👀 GET READY heads-up so you can hover on BC.GAME.\n'
-        '• Once confirmed, you get a 🟢 UP or 🔴 DOWN card with a calm 4s–10s entry window!\n\n'
+        '• Once confirmed, you get a 🟢 UP or 🔴 DOWN card with a calm 4s–10s entry window.\n\n'
         '3️⃣ READ YOUR SIGNAL CARD\n'
-        '• 🟢 UP — Price expected to finish ABOVE your entry price (0.00 spread!)\n'
-        '• 🔴 DOWN — Price expected to finish BELOW your entry price (0.00 spread!)\n'
+        '• 🟢 UP — Price expected to finish ABOVE your entry price (0.00 spread)\n'
+        '• 🔴 DOWN — Price expected to finish BELOW your entry price (0.00 spread)\n'
         '• 🔒 MARKET CLOSED — BC.GAME temporarily locked orders (exact reopen time shown)\n'
-        '• ⏸️ NO TRADE / CANCELLED — Setup did not confirm or edge too thin (keep your stake safe!)\n\n'
+        '• ⏸️ NO TRADE / CANCELLED — Setup did not confirm or edge too thin (keep your stake safe)\n'
+        '• Quick legend: BE = breakeven win rate • OBI = order-book depth lean • EV = est. net edge after payout\n\n'
         '4️⃣ PLACE THE TRADE ON BC.GAME\n'
-        'Select the exact Timer shown (15s, 30s, or 2m), enter a flat stake, and tap UP or DOWN!'
+        'Select the exact Timer shown (15s, 30s, or 2m), use a small flat stake (2%–5% of balance), and tap UP or DOWN!'
     )
 
 
@@ -311,7 +313,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if user.status == UserStatus.APPROVED:
             active_pair = UserSignalService(db).get_user_pair(user)
             welcome_text = (
-                '⚡ BCGAME HIGH LOW (ZERO SPREAD) — VIP ACCESS\n\n'
+                '⚡ BC.GAME HIGH LOW (ZERO SPREAD) — VIP ACCESS\n\n'
                 f'👋 Welcome {tg_user.first_name or "Trader"}!\n'
                 f'✅ Access active! 🎯 Active Pair: {active_pair}\n\n'
                 '🚀 Quick Trade Steps:\n'
@@ -349,16 +351,16 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         if step == OnboardingStep.BC_ID:
             await update.effective_chat.send_message(
-                '3️⃣ SEND YOUR BCGAME USER ID 🆔\n\n'
+                '4️⃣ SEND YOUR BC.GAME USER ID 🆔\n\n'
                 '📍 Where to find it:\n'
-                '1. Open BCGAME\n'
+                '1. Open BC.GAME\n'
                 '2. Tap the Profile icon at the top right\n'
                 '3. Copy the numeric User ID displayed under your username (e.g. 12345678)\n\n'
                 'Send your numeric User ID here to continue.'
             )
             return
         if step == OnboardingStep.PROFILE_PROOF:
-            await update.effective_chat.send_message('4️⃣ PROFILE SCREENSHOT 📸\n\nSend one clear screenshot of your BCGAME profile showing the User ID you submitted.')
+            await update.effective_chat.send_message('5️⃣ PROFILE SCREENSHOT 📸\n\nSend one clear screenshot of your BC.GAME profile showing the User ID you submitted.')
             return
         if step == OnboardingStep.DEPOSIT_PROOF:
             request = service.current_request(user)
@@ -367,7 +369,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             deposit_req = request.admin_note or '₦5,000 or more'
             if proof_count:
                 await update.effective_chat.send_message(
-                    f'5️⃣ DEPOSIT PROOF 🧾\n\n'
+                    f'6️⃣ DEPOSIT PROOF 🧾\n\n'
                     f'✅ {proof_count} deposit screenshot(s) received.\n\n'
                     f'{tier_line}'
                     f'💰 Target deposit: {deposit_req}\n\n'
@@ -376,9 +378,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
             else:
                 await update.effective_chat.send_message(
-                    f'5️⃣ DEPOSIT PROOF 🧾\n\n'
+                    f'6️⃣ DEPOSIT PROOF 🧾\n\n'
                     f'{tier_line}'
-                    f'Send one clear screenshot showing your BCGAME deposit ({deposit_req}).\n\n'
+                    f'Send one clear screenshot showing your BC.GAME deposit ({deposit_req}).\n\n'
                     'The submit button will appear once your screenshot is received.'
                 )
             return
@@ -388,7 +390,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if step == OnboardingStep.RESUBMIT:
             await update.effective_chat.send_message(
                 '🔄 NEW VERIFICATION REQUESTED\n\n'
-                'Send your numeric BCGAME User ID to begin again (found under Profile icon at top right).'
+                'Send your numeric BC.GAME User ID to begin again (found under Profile icon at top right).'
             )
 
 
@@ -398,24 +400,24 @@ TIER_INFO = {
         'amount': '₦5,000 – ₦15,000',
         'trial': '7 Days Free VIP',
         'scans': 'Unlimited High Low Scans (BTC & SOL • Zero Spread)',
-        'daily_profit': '₦6,000 – ₦12,000+',
-        'trial_profit': '₦40,000 – ₦80,000+',
+        'daily_profit': 'Flat stakes (2%–5% per trade)',
+        'trial_profit': '2%–5% flat stake / trade (results vary)',
     },
     'pro': {
         'name': '🥈 Pro (₦15,000 – ₦35,000)',
         'amount': '₦15,000 – ₦35,000',
         'trial': '14 Days Free VIP',
         'scans': 'Unlimited High Low Scans (BTC & SOL • Zero Spread)',
-        'daily_profit': '₦15,000 – ₦30,000+',
-        'trial_profit': '₦150,000 – ₦300,000+',
+        'daily_profit': 'Flat stakes (2%–5% per trade)',
+        'trial_profit': '2%–5% flat stake / trade (results vary)',
     },
     'vip': {
         'name': '🥇 VIP (₦35,000 – ₦100,000+)',
         'amount': '₦35,000 – ₦100,000+',
         'trial': '30 Days Free VIP',
         'scans': 'Unlimited High Low Scans (BTC & SOL • Zero Spread)',
-        'daily_profit': '₦40,000 – ₦80,000+',
-        'trial_profit': '₦500,000+',
+        'daily_profit': 'Flat stakes (2%–5% per trade)',
+        'trial_profit': '2%–5% flat stake / trade (results vary)',
     },
 }
 
@@ -431,7 +433,7 @@ def _deposit_tiers_keyboard() -> InlineKeyboardMarkup:
 def _tier_deposit_keyboard() -> InlineKeyboardMarkup:
     keyboard = []
     if settings.bcgame_deposit_url:
-        keyboard.append([InlineKeyboardButton('💳 Open BCGAME Deposit', url=settings.bcgame_deposit_url)])
+        keyboard.append([InlineKeyboardButton('💳 Open BC.GAME Deposit', url=settings.bcgame_deposit_url)])
     keyboard.append([InlineKeyboardButton('✅ I Have Registered & Deposited', callback_data='onboard:deposited')])
     keyboard.append([InlineKeyboardButton('🔄 Choose Different Level', callback_data='onboard:tier:choose')])
     return InlineKeyboardMarkup(keyboard)
@@ -450,31 +452,32 @@ async def _send_deposit_step(update: Update, tier_key: str | None = None, edit: 
 
         keyboard = []
         if reg_url:
-            keyboard.append([InlineKeyboardButton('🔗 Create BCGAME Account', url=reg_url)])
+            keyboard.append([InlineKeyboardButton('🔗 Create BC.GAME Account', url=reg_url)])
         if settings.bcgame_deposit_url:
-            keyboard.append([InlineKeyboardButton('💳 Open BCGAME Deposit', url=settings.bcgame_deposit_url)])
+            keyboard.append([InlineKeyboardButton('💳 Open BC.GAME Deposit', url=settings.bcgame_deposit_url)])
         keyboard.append([InlineKeyboardButton('✅ I Have Registered & Deposited', callback_data='onboard:deposited')])
         keyboard.append([InlineKeyboardButton('🔄 Choose Different Level', callback_data='onboard:tier:choose')])
 
         text = (
-            '🎟️ VIP ACCESS RESERVATION APPROVED!\n\n'
+            '🎟️ VIP TRIAL RESERVATION READY\n\n'
             f'👤 Trader: {first_name}\n'
             f'⭐ Selected Level: {info["name"]}\n'
-            f'💰 Recommended Deposit: {info["amount"]}\n'
+            f'💰 Starting Balance: {info["amount"]}\n'
             f'⏱️ Trial Access: {info["trial"]}\n'
             f'⚡ Signals Included: {info["scans"]}\n'
-            f'📈 Target Profit: {info["trial_profit"]} (covers future renewals from profit!)\n\n'
+            f'🛡️ Risk Guide: {info["trial_profit"]}\n\n'
+            '⚠️ Trading involves risk; profits are never guaranteed. Only trade what you can afford.\n'
             '━━━━━━━━━━━━━━━━━━━━━\n'
             '👇 ACTIVATE IN 2 SIMPLE STEPS:\n\n'
-            '1️⃣ Tap “🔗 Create BCGAME Account” below to register and automatically link your account.\n'
+            '1️⃣ Tap “🔗 Create BC.GAME Account” below to register and link your account.\n'
             f'2️⃣ Fund your balance ({info["amount"]}), then tap “✅ I Have Registered & Deposited” below to submit your User ID.'
         )
         markup = InlineKeyboardMarkup(keyboard)
     else:
         text = (
-            '💳 Step 3: Choose your starting trading balance:\n\n'
-            'Select the amount you want to fund in your personal BCGAME account to unlock your Classic High Low AI signals (+80% to +85% zero-spread payouts):\n\n'
-            '🔒 100% Secure: We never ask for passwords or account access. Your deposit stays in your BCGAME wallet for trading and bank withdrawals.'
+            '💳 Step 3 of 6: Choose your starting trading balance:\n\n'
+            'Select the amount you want to fund in your personal BC.GAME account to unlock your Classic High Low AI signals (+80% to +85% zero-spread payouts):\n\n'
+            '🔒 100% Secure: We never ask for passwords or account access. Your deposit stays in your BC.GAME wallet for trading and bank withdrawals.'
         )
         markup = _deposit_tiers_keyboard()
 
@@ -504,14 +507,18 @@ async def onboarding_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
         if query.data.startswith('onboard:goal:'):
             goal_key = query.data.split(':', 2)[2]
-            goal_labels = {'10k': '₦10,000 / day', '25k': '₦25,000 / day', '50k': '₦50,000+ / day'}
-            chosen_goal = goal_labels.get(goal_key, '₦10,000 / day')
+            goal_labels = {
+                '10k': 'Conservative (Small Flat Stakes)',
+                '25k': 'Balanced (Standard Flat Stakes)',
+                '50k': 'Active (Larger Account)',
+            }
+            chosen_goal = goal_labels.get(goal_key, 'Conservative (Small Flat Stakes)')
             await query.answer()
             await _safe_edit_message_text(
                 query,
-                f'🎯 Target Set: {chosen_goal}\n\n'
+                f'🎯 Style Selected: {chosen_goal}\n\n'
                 '💡 Every signal gives you a 👀 GET READY heads-up, exact Coin (BTC/SOL), Timer (15s, 30s, or 2m), and UP/DOWN direction with zero spread.\n\n'
-                '📊 Step 2: What is your trading experience level?',
+                '📊 Step 2 of 6: What is your trading experience level?',
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton('🟢 Beginner', callback_data=f'onboard:exp:beg:{goal_key}')],
                     [InlineKeyboardButton('🟡 Intermediate', callback_data=f'onboard:exp:int:{goal_key}')],
@@ -523,9 +530,9 @@ async def onboarding_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         if query.data.startswith('onboard:exp:'):
             await query.answer()
             text = (
-                '💳 Step 3: Choose your starting trading balance:\n\n'
-                'Select the amount you want to fund in your personal BCGAME account to unlock your Classic High Low AI signals (+80% to +85% zero-spread payouts):\n\n'
-                '🔒 100% Secure: We never ask for passwords or account access. Your deposit stays in your BCGAME wallet for trading and bank withdrawals.'
+                '💳 Step 3 of 6: Choose your starting trading balance:\n\n'
+                'Select the amount you want to fund in your personal BC.GAME account to unlock your Classic High Low AI signals (+80% to +85% zero-spread payouts):\n\n'
+                '🔒 100% Secure: We never ask for passwords or account access. Your deposit stays in your BC.GAME wallet for trading and bank withdrawals.'
             )
             await _safe_edit_message_text(query, text, reply_markup=_deposit_tiers_keyboard())
             return
@@ -547,9 +554,9 @@ async def onboarding_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             service.set_step(user, OnboardingStep.BC_ID)
             await query.edit_message_text(
                 '✅ Account setup completed.\n\n'
-                '3️⃣ SEND YOUR BCGAME USER ID 🆔\n\n'
+                '4️⃣ SEND YOUR BC.GAME USER ID 🆔\n\n'
                 '📍 Where to find it:\n'
-                '1. Open BCGAME\n'
+                '1. Open BC.GAME\n'
                 '2. Tap the Profile icon at the top right\n'
                 '3. Copy the numeric User ID displayed under your username (e.g. 12345678)\n\n'
                 'Send your numeric User ID here to continue.'
@@ -612,11 +619,11 @@ async def text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if user.onboarding_step == OnboardingStep.BC_ID:
             value = update.message.text.strip()
             if len(value) < 2 or len(value) > 255:
-                await update.message.reply_text('Please send a valid BCGAME User ID.')
+                await update.message.reply_text('Please send a valid BC.GAME User ID.')
                 return
             service.set_bcgame_user_id(user, value)
             await meta_capi_service.send_registration_event(user, bcgame_id=value)
-            await update.message.reply_text('✅ USER ID RECEIVED\n\n4️⃣ PROFILE SCREENSHOT\n\nNow send one clear screenshot of your BCGAME profile showing that User ID.')
+            await update.message.reply_text('✅ USER ID RECEIVED\n\n5️⃣ PROFILE SCREENSHOT 📸\n\nNow send one clear screenshot of your BC.GAME profile showing that User ID.')
 
 
 async def photo_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -644,8 +651,8 @@ async def photo_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
             deposit_prompt = f' ({request.admin_note})' if request.admin_note else ' of ₦5,000 or more'
             await update.message.reply_text(
                 '✅ PROFILE SCREENSHOT RECEIVED 📸\n\n'
-                '5️⃣ DEPOSIT PROOF 🧾\n\n'
-                f'Now send a clear screenshot showing your BCGAME deposit{deposit_prompt}.'
+                '6️⃣ DEPOSIT PROOF 🧾\n\n'
+                f'Now send a clear screenshot showing your BC.GAME deposit{deposit_prompt}.'
             )
             return
         if user.onboarding_step == OnboardingStep.DEPOSIT_PROOF:
@@ -702,7 +709,7 @@ async def admin_review_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await context.bot.send_message(
             user.telegram_user_id,
             '🎉 VERIFICATION APPROVED — VIP HIGH LOW ACCESS ACTIVE!\n\n'
-            'Your BCGAME Classic High Low (Zero Spread) AI terminal is now unlocked.\n\n'
+            'Your BC.GAME Classic High Low (Zero Spread) AI terminal is now unlocked.\n\n'
             '🚀 How to take your first trade:\n'
             '1️⃣ Open BC.GAME High Low (https://bc.game/trading).\n'
             '2️⃣ Select BTC/USD (30s +85%, 2m +80%) or tap 🪙 Switch Pair for SOL/USD (15s +85%, 30s +80%).\n'
@@ -711,7 +718,7 @@ async def admin_review_callback(update: Update, context: ContextTypes.DEFAULT_TY
         )
         await query.message.reply_text(f'✅ Request #{request.id} approved.')
     elif action == 'resubmit':
-        await context.bot.send_message(user.telegram_user_id, '🔄 NEW EVIDENCE NEEDED\n\nPlease send your BCGAME User ID again to start a fresh verification packet.')
+        await context.bot.send_message(user.telegram_user_id, '🔄 NEW EVIDENCE NEEDED\n\nPlease send your BC.GAME User ID again to start a fresh verification packet.')
         await query.message.reply_text(f'🔄 Resubmission requested for #{request.id}.')
     else:
         await context.bot.send_message(user.telegram_user_id, '❌ Verification was not approved. Please contact support if you need help.')
@@ -826,13 +833,22 @@ async def channel_gate_callback(update: Update, context: ContextTypes.DEFAULT_TY
         if user.status == UserStatus.APPROVED:
             active_pair = UserSignalService(db).get_user_pair(user)
             is_admin = bool(settings.owner_telegram_id and query.from_user.id == settings.owner_telegram_id)
-            await query.edit_message_text(
-                '⚡ BCGAME HIGH LOW (ZERO SPREAD) — VIP ACCESS\n\n'
+            await _safe_edit_message_text(query, '🔓 Terminal Unlocked! Channel membership confirmed.')
+            welcome_back = (
+                '⚡ BC.GAME HIGH LOW (ZERO SPREAD) — VIP ACCESS\n\n'
                 f'👋 Welcome back {query.from_user.first_name or "Trader"}!\n'
                 f'🎯 Active Pair: {active_pair}\n'
-                '✅ Access active! Tap ⚡ Scan High Low anytime or use 🪙 Switch Pair to switch between BTC & SOL.',
-                reply_markup=_approved_menu(is_admin=is_admin),
+                '✅ Access active! Tap ⚡ Scan High Low anytime or use 🪙 Switch Pair to switch between BTC & SOL.'
             )
+            bot_obj = getattr(context, 'bot', None)
+            if bot_obj is not None and hasattr(bot_obj, 'send_message'):
+                await bot_obj.send_message(
+                    query.from_user.id,
+                    welcome_back,
+                    reply_markup=_approved_menu(is_admin=is_admin),
+                )
+            elif query.message is not None:
+                await query.message.reply_text(welcome_back, reply_markup=_approved_menu(is_admin=is_admin))
             return
         await query.edit_message_text('🔓 Terminal Unlocked! Channel membership confirmed.')
         await send_onboarding_welcome(context.bot, query.from_user.id, query.from_user, db)
@@ -888,10 +904,10 @@ async def session_discipline_callback(update: Update, context: ContextTypes.DEFA
             if cooldown_mins > 0:
                 user.session_cooldown_until = now + timedelta(minutes=cooldown_mins)
                 db.commit()
-                await query.answer('🏆 3-WIN TARGET HIT! Locking in profits! 🔥', show_alert=True)
+                await query.answer(f'🏆 {threshold}-WIN TARGET HIT! Locking in profits! 🔥', show_alert=True)
                 await query.message.reply_text(
-                    '🏆 3 CONSECUTIVE WINS ACHIEVED! 🔥🔥🔥\n\n'
-                    'Outstanding trading session! You hit the 3-Win Target.\n\n'
+                    f'🏆 {threshold} CONSECUTIVE WINS ACHIEVED! 🔥🔥🔥\n\n'
+                    f'Outstanding trading session! You hit the {threshold}-Win Target.\n\n'
                     f'AI Discipline Protection enforces a {cooldown_mins}-minute cooldown to lock in 100% of your profits '
                     'and protect your capital from over-trading.\n\n'
                     'Take a well-deserved break and return when the session reopens to keep your win streak sharp!'
@@ -899,10 +915,10 @@ async def session_discipline_callback(update: Update, context: ContextTypes.DEFA
             else:
                 user.session_cooldown_until = None
                 db.commit()
-                await query.answer('🏆 3 CONSECUTIVE WINS ACHIEVED! 🔥🔥🔥', show_alert=True)
+                await query.answer(f'🏆 {threshold} CONSECUTIVE WINS ACHIEVED! 🔥🔥🔥', show_alert=True)
                 await query.message.reply_text(
-                    '🏆 3 CONSECUTIVE WINS ACHIEVED! 🔥🔥🔥\n\n'
-                    'Outstanding trading session! You hit 3 wins in a row.\n\n'
+                    f'🏆 {threshold} CONSECUTIVE WINS ACHIEVED! 🔥🔥🔥\n\n'
+                    f'Outstanding trading session! You hit {threshold} wins in a row.\n\n'
                     'Your terminal remains 100% unlocked — tap ⚡ Scan High Low anytime for your next trade!'
                 )
         else:

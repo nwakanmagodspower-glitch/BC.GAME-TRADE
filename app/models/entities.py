@@ -150,7 +150,7 @@ class VerificationDelivery(Base):
 
 
 class BCGameRound(Base):
-    """Compact product-truth record for one observed BC.GAME Up/Down round."""
+    """Legacy historical record table retained for schema backward compatibility."""
     __tablename__ = 'bcgame_rounds'
     __table_args__ = (
         UniqueConstraint(

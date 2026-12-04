@@ -6,7 +6,7 @@ from telegram.ext import ContextTypes
 from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.integrations.detrade_observer import detrade_observer
-from app.integrations.detrade_spread import get_pair_spec
+from app.integrations.detrade_spread import SUPPORTED_SPREAD_PAIRS, get_pair_spec, spread_odds_registry
 from app.integrations.market_data.composite_book import composite_orderbook_service
 from app.services.admin_ops import AdminOpsService
 from app.services.market_data import market_data_service
@@ -27,7 +27,7 @@ def _owner_private_chat(update: Update) -> bool:
 
 
 async def preflight_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Owner-only, read-only readiness check for High/Low Spread live sessions."""
+    """Owner-only, read-only readiness check for Classic High Low (Zero Spread) live sessions."""
     if not _owner_private_chat(update):
         if update.effective_chat:
             await update.effective_chat.send_message(
@@ -63,16 +63,28 @@ async def preflight_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     compute_text = f'{compute_ms} ms' if compute_ms is not None else 'not scanned since startup'
     dual_ws = 'FULL WS SYNC' if detrade_observer.connected else 'REST FALLBACK (/set_token recommended)'
     comp_conn = composite_orderbook_service.status_summary().get('connected') or {}
-    comp_up = sum(1 for v in comp_conn.values() if v) + (1 if binance_ready else 0)
+    comp_sockets = sum(1 for v in comp_conn.values() if v) + (1 if binance_ready else 0)
+    comp_books = (
+        (1 if binance_ready else 0)
+        + (1 if comp_conn.get('binance_fut') else 0)
+        + (2 if comp_conn.get('okx') else 0)
+        + (1 if comp_conn.get('bybit_spot') else 0)
+        + (1 if comp_conn.get('bybit_fut') else 0)
+    )
+    pair_states = ' | '.join(
+        f'{p}: {"OPEN" if spread_odds_registry.is_pair_online(p) else "CLOSED"}'
+        for p in SUPPORTED_SPREAD_PAIRS
+    )
 
     await update.effective_chat.send_message(
         '🎬 CLASSIC HIGH LOW PREFLIGHT (ZERO SPREAD)\n\n'
         f'Verdict: {"READY TO SCAN" if recording_ready else "WAIT — NOT READY"}\n'
         f'Signals: {"ON" if signals_enabled else "OFF"} • Mode: {settings.signal_mode.upper()}\n'
+        f'Markets: {pair_states}\n'
         f'Binance {spec.binance_symbol}: {"FRESH" if binance_ready else "WARMING UP"} • age {market_age}\n'
-        f'Multi-Exchange Feeds: {comp_up}/5 sockets active (Spot+Fut+OKX+Bybit)\n'
+        f'Multi-Exchange Feeds: {comp_sockets}/5 sockets • {comp_books}/6 L5 order books\n'
         f'DeTrade Index ({settings.game_market}): {"FRESH" if detrade_ready else "WARMING UP"} ({dual_ws})\n'
         f'1m Context Candles: {"READY" if candles else "OPTIONAL"}\n'
         f'Last prediction compute: {compute_text}\n\n'
-        'Zero-spread High Low (type=1) + Two-Stage 👀 GET READY → 🟢 ENTER alerts active.'
+        'Zero-spread High Low + Two-Stage 👀 GET READY → 🟢 ENTER alerts active.'
     )

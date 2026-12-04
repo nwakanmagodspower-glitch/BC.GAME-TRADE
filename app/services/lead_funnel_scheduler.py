@@ -73,9 +73,9 @@ class LeadFunnelScheduler:
 
                 text = (
                     f"👋 Quick Reminder {first_name}!\n\n"
-                    "Your High/Low Spread AI Scanner setup is almost complete.\n\n"
-                    "Step inside our official VIP community to see today's live +100% to +120% Spread payouts, "
-                    "watch real member withdrawal proofs, and claim your 100% Free VIP Trial today!"
+                    "Your Classic High Low (Zero Spread) AI Scanner setup is almost complete.\n\n"
+                    "Step inside our official VIP community to see how our Two-Stage 👀 GET READY → 🟢 ENTER alerts work "
+                    "on BTC/USD & SOL/USD (+80% to +85% zero-spread payouts) and request your Free VIP Trial."
                 )
                 try:
                     await bot.send_message(
@@ -107,8 +107,8 @@ class LeadFunnelScheduler:
                 first_name = user.first_name or "Trader"
                 text = (
                     f"⚡ Hey {first_name}!\n\n"
-                    "Your VIP Spread Terminal reservation is waiting! 🎯\n\n"
-                    "Select your starting deposit level and link your BCGAME account to unlock unlimited High/Low Spread AI signals (BTC, XRP, SOL & DOGE).\n\n"
+                    "Your VIP Classic High Low terminal reservation is waiting! 🎯\n\n"
+                    "Select your starting balance tier and link your BC.GAME account to unlock unlimited zero-spread AI signals on BTC/USD & SOL/USD.\n\n"
                     "Tap /start anytime to continue where you left off!"
                 )
                 try:
@@ -137,9 +137,9 @@ class LeadFunnelScheduler:
                 first_name = user.first_name or "Trader"
                 text = (
                     f"⏳ VIP Terminal Update {first_name}!\n\n"
-                    "We have your BCGAME User ID on file. To finalize your High/Low Spread VIP activation, "
-                    "please upload your deposit proof screenshot here!\n\n"
-                    "💡 100% SECURE: Your deposit remains in your personal BCGAME account to trade with and withdraw to your bank anytime."
+                    "We have your BC.GAME User ID on file. To finalize your Classic High Low (Zero Spread) VIP activation, "
+                    "please upload your deposit proof screenshot here.\n\n"
+                    "💡 100% SECURE: Your deposit remains in your personal BC.GAME account to trade with and withdraw anytime."
                 )
                 try:
                     await bot.send_message(chat_id=user.telegram_user_id, text=text)

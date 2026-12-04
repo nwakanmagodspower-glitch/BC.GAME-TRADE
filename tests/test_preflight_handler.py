@@ -61,4 +61,5 @@ async def test_owner_preflight_reports_ready_for_high_low_spread(monkeypatch):
     assert len(chat.messages) == 1
     assert 'CLASSIC HIGH LOW PREFLIGHT' in chat.messages[0]
     assert 'READY TO SCAN' in chat.messages[0]
-    assert 'Zero-spread High Low (type=1)' in chat.messages[0]
+    assert 'Zero-spread High Low + Two-Stage' in chat.messages[0]
+    assert '5 sockets • ' in chat.messages[0]

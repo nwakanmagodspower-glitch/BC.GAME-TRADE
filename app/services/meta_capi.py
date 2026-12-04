@@ -142,7 +142,7 @@ class MetaCAPIService:
         return await self.send_event(
             event_name='Lead',
             user=user,
-            custom_data={'content_name': 'VIP High/Low Spread AI Registration Pass'},
+            custom_data={'content_name': 'VIP Classic High Low AI Registration Pass'},
             event_id=f'lead_{user.telegram_user_id}',
             event_source_url=event_source_url,
         )

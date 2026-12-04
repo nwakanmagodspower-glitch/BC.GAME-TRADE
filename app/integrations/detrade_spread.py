@@ -289,7 +289,7 @@ class SpreadOddsRegistry:
             return []
         opts = [
             opt for (sym, _), opt in self._options.items()
-            if sym == norm and opt.online and opt.delay_seconds >= 15 and opt.high_odds_pct > 0
+            if sym == norm and opt.online and opt.delay_seconds >= 15 and (opt.high_odds_pct > 0 or opt.low_odds_pct > 0)
         ]
         return sorted(opts, key=lambda o: o.delay_seconds)
 

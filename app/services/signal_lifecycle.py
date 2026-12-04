@@ -103,9 +103,14 @@ class SignalLifecycleService:
             self.db.refresh(signal)
             return signal
 
-        # External Binance sample is recorded for diagnostics only, never used to claim WIN/LOSS
+        # Wait out the full settlement window before giving up on DeTrade's 500ms close tick
+        if current <= deadline:
+            return signal
+
+        # Settlement window elapsed without confirmed DeTrade close: capture external Binance
+        # sample strictly for diagnostics, never to claim WIN or LOSS.
         ext = await market_data_service.cache.get_snapshot(spec.binance_symbol, settings.market_data_max_age_seconds)
-        if ext and ext.fresh and expiry_at <= ext.event_time <= deadline:
+        if ext and ext.fresh and ext.event_time >= expiry_at:
             signal.reference_expiry_price = ext.price
             data = dict(signal.features_snapshot or {})
             m_meta = dict(data.get('_market') or {})
@@ -117,12 +122,10 @@ class SignalLifecycleService:
             self.db.refresh(signal)
             return self._expire(
                 signal,
-                'Authoritative DeTrade Spread close price was not confirmed; no WIN or LOSS was guessed from external feed.',
+                'Authoritative DeTrade High Low close price was not confirmed; no WIN or LOSS was guessed from external feed.',
             )
 
-        if current <= deadline:
-            return signal
-        return self._expire(signal, 'Spread settlement window elapsed without confirmed DeTrade index close.')
+        return self._expire(signal, 'High Low settlement window elapsed without confirmed DeTrade index close.')
 
     def _expire(self, signal: Signal, reason: str) -> Signal:
         signal.status = SignalStatus.EXPIRED

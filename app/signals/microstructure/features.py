@@ -24,12 +24,15 @@ def _rsi(closes: list[float], period: int = 14) -> float:
     if len(closes) < period + 1:
         raise ValueError('not enough closes for RSI')
     deltas = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
-    recent = deltas[-period:]
-    gains = sum(max(delta, 0.0) for delta in recent) / period
-    losses = sum(max(-delta, 0.0) for delta in recent) / period
-    if losses == 0:
-        return 100.0 if gains > 0 else 50.0
-    rs = gains / losses
+    seed = deltas[:period]
+    avg_gain = sum(max(d, 0.0) for d in seed) / period
+    avg_loss = sum(max(-d, 0.0) for d in seed) / period
+    for d in deltas[period:]:
+        avg_gain = ((avg_gain * (period - 1)) + max(d, 0.0)) / period
+        avg_loss = ((avg_loss * (period - 1)) + max(-d, 0.0)) / period
+    if avg_loss == 0:
+        return 100.0 if avg_gain > 0 else 50.0
+    rs = avg_gain / avg_loss
     return 100.0 - (100.0 / (1.0 + rs))
 
 

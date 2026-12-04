@@ -33,13 +33,19 @@ services:
       - key: DEFAULT_PAIR
         value: BTCUSDT
       - key: DEFAULT_PRODUCT
-        value: BC_HIGH_LOW_SPREAD
+        value: BC_HIGH_LOW
       - key: DEFAULT_EXPIRY_SECONDS
         value: "30"
       - key: STRATEGY_VERSION
-        value: SPREAD_BREAKOUT_V1
+        value: HIGH_LOW_V1
+      - key: DETRADE_GAME_TYPE
+        value: "1"
+      - key: COMPOSITE_FEEDS_ENABLED
+        value: "true"
+      - key: HIGH_LOW_MIN_PAYOUT_PCT
+        value: "75.0"
       - key: BCGAME_SPREAD_URL
-        value: https://bc.game/trading/spread
+        value: https://bc.game/trading
       - key: DETRADE_WS_ENABLED
         value: "true"
       - key: DETRADE_WS_TOKEN

@@ -168,8 +168,8 @@ async def test_spread_status_owner_command_outputs_live_pair_matrix(monkeypatch)
     )
     await spread_status_handler.spread_status_command(update, SimpleNamespace())
     assert len(sent) == 1
-    assert 'BCGAME CLASSIC HIGH LOW STATUS' in sent[0]
-    assert 'Composite Books:' in sent[0]
+    assert 'BC.GAME CLASSIC HIGH LOW' in sent[0]
+    assert 'Order Books (' in sent[0]
     assert 'BTC/USD' in sent[0]
     assert 'SOL/USD' in sent[0]
 

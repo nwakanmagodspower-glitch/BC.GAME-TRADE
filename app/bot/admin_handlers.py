@@ -8,6 +8,7 @@ from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.integrations.detrade_observer import detrade_observer
 from app.integrations.detrade_spread import SUPPORTED_SPREAD_PAIRS, get_pair_spec
+from app.integrations.market_data.composite_book import composite_orderbook_service
 from app.models.entities import Broadcast, Signal, SignalStatus, User, UserStatus
 from app.services.admin_ops import AdminOpsService
 from app.services.broadcasts import BroadcastService
@@ -47,7 +48,7 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     with SessionLocal() as db:
         enabled = AdminOpsService(db).get_bool(AdminOpsService.SIGNALS_ENABLED_KEY, settings.signals_enabled)
-    await update.effective_chat.send_message('🔐 BCGAME TRADE — OWNER PANEL', reply_markup=_admin_menu(enabled))
+    await update.effective_chat.send_message('🔐 BC.GAME AI — OWNER PANEL', reply_markup=_admin_menu(enabled))
 
 
 async def admin_ops_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -71,22 +72,33 @@ async def admin_ops_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         snap = await market_data_service.cache.get_snapshot(spec.binance_symbol, settings.market_data_max_age_seconds)
         candles = await market_data_service.get_cached_candles(spec.binance_symbol)
         dt_status = detrade_observer.status_summary()
+        comp_conn = composite_orderbook_service.status_summary().get('connected') or {}
+        bn_fresh = bool(snap and snap.fresh)
+        sockets_up = sum(1 for v in comp_conn.values() if v) + (1 if bn_fresh else 0)
+        books_up = (
+            (1 if bn_fresh else 0)
+            + (1 if comp_conn.get('binance_fut') else 0)
+            + (2 if comp_conn.get('okx') else 0)
+            + (1 if comp_conn.get('bybit_spot') else 0)
+            + (1 if comp_conn.get('bybit_fut') else 0)
+        )
         bcast = 'none' if latest_broadcast is None else f'#{latest_broadcast.id} {latest_broadcast.status.value} ({latest_broadcast.sent_count}/{latest_broadcast.recipient_count})'
         text = (
-            '📊 SYSTEM STATUS — HIGH/LOW SPREAD\n\n'
+            '📊 SYSTEM STATUS — CLASSIC HIGH LOW (ZERO SPREAD)\n\n'
             f'Product: {settings.default_product}\n'
             f'Default Pair: {settings.game_market}\n'
             f'Supported Pairs: {", ".join(SUPPORTED_SPREAD_PAIRS.keys())}\n'
             f'Strategy: {settings.strategy_version}\n'
             f'Mode: {settings.signal_mode}\n'
             f'Signals: {"ON" if enabled else "OFF"}\n'
-            f'Binance Spot ({spec.binance_symbol}): {"FRESH" if snap and snap.fresh else "WARMING UP"}\n'
-            f'DeTrade Spread WS: {"CONNECTED" if dt_status["connected"] else "PUBLIC INDEX MODE"}\n'
+            f'Binance Spot ({spec.binance_symbol}): {"FRESH" if bn_fresh else "WARMING UP"}\n'
+            f'Composite Order Books: {sockets_up}/5 sockets • {books_up}/6 L5 books\n'
+            f'DeTrade High Low WS: {"CONNECTED" if dt_status["connected"] else "PUBLIC REST FALLBACK"}\n'
             f'Candle context: {"READY" if candles else "OPTIONAL"}\n'
             f'Worker: {"HEALTHY" if worker.healthy else "NOT HEALTHY"}\n'
             f'Approved users: {approved}\nActive signals: {active}\n'
             f'Latest broadcast: {bcast}'
-            '\n\nRun /spread_status for live spreads or /preflight for readiness.'
+            '\n\nRun /hl_status for live market status or /preflight for readiness.'
         )
         await query.message.reply_text(text); return
 
@@ -98,7 +110,7 @@ async def admin_ops_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         settle_avg = 'n/a' if report.avg_settlement_delay_seconds is None else f'{report.avg_settlement_delay_seconds:.3f}s'
         blockers = 'None' if not report.blockers else '\n'.join(f'• {b}' for b in report.blockers)
         text = (
-            '🧪 HIGH/LOW SPREAD VALIDATION\n\n'
+            '🧪 CLASSIC HIGH LOW VALIDATION\n\n'
             f'Scans: {report.total_scans}\nDirectional: {report.directional_signals}\nNO TRADE: {report.no_trade}\n'
             f'Settled refs: {report.settled} (W {report.wins} / L {report.losses} / T {report.ties})\n'
             f'Cancelled: {report.cancelled}\nStuck active: {report.stuck_active}\n'
@@ -187,7 +199,7 @@ async def _change_user_status(update: Update, context: ContextTypes.DEFAULT_TYPE
             await update.message.reply_text(str(exc)); return
     await update.message.reply_text(f'User {changed.telegram_user_id} is now {changed.status.value}.')
     try:
-        await context.bot.send_message(changed.telegram_user_id, 'Your BCGAME TRADE access has been restored.' if restore else 'Your BCGAME TRADE access has been suspended. Please contact support if needed.')
+        await context.bot.send_message(changed.telegram_user_id, 'Your BC.GAME AI access has been restored.' if restore else 'Your BC.GAME AI access has been suspended. Please contact support if needed.')
     except Exception:
         pass
 
@@ -232,7 +244,7 @@ async def approve_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await context.bot.send_message(
             user.telegram_user_id,
             '🎉 VIP ACCESS APPROVED!\n\n'
-            'Your BCGAME Classic High Low (Zero Spread) AI terminal has been activated.\n\n'
+            'Your BC.GAME Classic High Low (Zero Spread) AI terminal has been activated.\n\n'
             '🚀 How to start:\n'
             '1️⃣ Open BC.GAME High Low (https://bc.game/trading).\n'
             '2️⃣ Default coin is BTC/USD (30s +85%, 2m +80%) — or tap 🪙 Switch Pair for SOL/USD (15s +85%, 30s +80%).\n'

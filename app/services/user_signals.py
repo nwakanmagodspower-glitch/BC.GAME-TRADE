@@ -92,42 +92,69 @@ class UserSignalService:
         )
         self.db.rollback()
 
-        intelligence = await signal_intelligence_service.scan(target_pair)
+        async def _scan_pair(include_hot: bool) -> IntelligenceResult:
+            if include_hot:
+                return await signal_intelligence_service.scan(target_pair)
+            try:
+                return await signal_intelligence_service.scan(target_pair, include_hot_pairs=False)
+            except TypeError:
+                return await signal_intelligence_service.scan(target_pair)
+
+        will_watch = watch_seconds > 0.0
+        intelligence = await _scan_pair(include_hot=not will_watch)
         was_armed = False
         last_armed_key: tuple[str | None, int | None] | None = None
-
-        async def _maybe_notify_armed(cand: IntelligenceResult, rem_s: float) -> None:
-            nonlocal was_armed, last_armed_key
-            dec = cand.decision
-            if dec is None or not getattr(dec, 'armed_direction', None):
-                return
-            key = (dec.armed_direction, dec.armed_delay_seconds)
-            if key == last_armed_key:
-                return
-            was_armed = True
-            last_armed_key = key
-            if on_armed is not None:
-                try:
-                    await on_armed(cand, rem_s)
-                except Exception:
-                    pass
+        last_armed_at: float = 0.0
+        grace_extended = False
 
         if (
-            watch_seconds > 0.0
+            will_watch
             and intelligence.service_available
             and intelligence.direction == SignalDirection.NO_TRADE
             and intelligence.quality not in _NON_WATCHABLE_QUALITIES
         ):
             poll_s = max(0.30, float(settings.signal_watch_poll_seconds))
             capped_watch = min(25.0, float(watch_seconds))
-            deadline = time.monotonic() + capped_watch
+            started_mono = time.monotonic()
+            deadline = started_mono + capped_watch
+            hard_max_deadline = started_mono + min(25.0, capped_watch + 4.0)
+            min_arm_rem = 2.5 if capped_watch >= 5.0 else 0.0
+
+            async def _maybe_notify_armed(cand: IntelligenceResult, rem_s: float) -> None:
+                nonlocal was_armed, last_armed_key, last_armed_at, deadline, grace_extended
+                dec = cand.decision
+                if dec is None or not getattr(dec, 'armed_direction', None):
+                    return
+                if rem_s < min_arm_rem:
+                    return
+                now_m = time.monotonic()
+                key = (dec.armed_direction, dec.armed_delay_seconds)
+                if key == last_armed_key:
+                    return
+                # Prevent rapid UP <-> DOWN pre-alert flip-flops while trader is hovering
+                if last_armed_key is not None and (now_m - last_armed_at) < 2.5:
+                    return
+                # Grant one brief +4s confirmation grace if a setup arms near the end of the watch window
+                if not grace_extended and capped_watch >= 5.0 and rem_s < 5.0 and hard_max_deadline > deadline:
+                    deadline = hard_max_deadline
+                    grace_extended = True
+                    rem_s = max(rem_s, deadline - now_m)
+                was_armed = True
+                last_armed_key = key
+                last_armed_at = now_m
+                if on_armed is not None:
+                    try:
+                        await on_armed(cand, rem_s)
+                    except Exception:
+                        pass
+
             await _maybe_notify_armed(intelligence, capped_watch)
             while time.monotonic() < deadline:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.05:
                     break
                 await asyncio.sleep(min(poll_s, remaining))
-                candidate = await signal_intelligence_service.scan(target_pair)
+                candidate = await _scan_pair(include_hot=False)
                 if not candidate.service_available:
                     break
                 intelligence = candidate
@@ -137,6 +164,17 @@ class UserSignalService:
                 ):
                     break
                 await _maybe_notify_armed(candidate, max(0.0, deadline - time.monotonic()))
+
+            if (
+                intelligence.service_available
+                and intelligence.direction == SignalDirection.NO_TRADE
+                and intelligence.quality not in _NON_WATCHABLE_QUALITIES
+                and hasattr(signal_intelligence_service, 'populate_hot_pairs')
+            ):
+                try:
+                    intelligence = await signal_intelligence_service.populate_hot_pairs(intelligence)
+                except Exception:
+                    pass
 
         if not intelligence.service_available:
             return UserSignalResult(

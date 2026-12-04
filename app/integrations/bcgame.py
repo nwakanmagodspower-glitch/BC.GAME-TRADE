@@ -9,7 +9,7 @@ settings = get_settings()
 
 @dataclass(frozen=True)
 class BCGameAdapter:
-    """Configuration boundary for BC.GAME High Low Spread routes."""
+    """Configuration boundary for BC.GAME Classic High Low (Zero Spread) routes."""
 
     product: str
     registration_url: str | None

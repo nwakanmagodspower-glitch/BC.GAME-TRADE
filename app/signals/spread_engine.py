@@ -88,6 +88,10 @@ class SpreadFeatures:
     venue_agreement: float = 0.0
     fresh_venue_count: int = 1
     total_venue_count: int = 6
+    external_obi: float | None = None
+    external_venue_count: int = 0
+    composite_includes_binance: bool = False
+    has_live_range_sample: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -422,14 +426,14 @@ def build_spread_features(
     d15_bps = ((ref_now - p_15s) / p_15s * 10000.0) if p_15s > 0 else 0.0
     d30_bps = ((ref_now - p_30s) / p_30s * 10000.0) if p_30s > 0 else 0.0
 
-    # 3-minute return (for mean-reversion turn confluence)
+    # 3-minute return (strictly single-venue so static USDT/USD basis never leaks into d180)
     d180_bps = 0.0
-    if binance_candles and len(binance_candles) >= 4:
-        p_180 = binance_candles[-4].close
+    if primary_bars and len(primary_bars) >= 36:
+        p_180 = primary_bars[-36].close
         if p_180 > 0:
             d180_bps = ((ref_now - p_180) / p_180 * 10000.0)
-    elif primary_bars and len(primary_bars) >= 36:
-        p_180 = primary_bars[-36].close
+    elif use_binance_primary and binance_candles and len(binance_candles) >= 4:
+        p_180 = binance_candles[-4].close
         if p_180 > 0:
             d180_bps = ((ref_now - p_180) / p_180 * 10000.0)
 
@@ -499,16 +503,28 @@ def build_spread_features(
     range_60s_bps, range_pos_60s = _window_range_and_pos(series_for_vol, bars_for_vol, now_ts, 60.0, vol_cur_price)
 
     comp_obi: float | None = None
+    ext_obi: float | None = None
+    ext_venues = 0
+    comp_includes_bn = False
     fut_lead_bps = 0.0
     venue_agreement = 0.0
     fresh_venues = 1 if bn_mid is not None else 0
     total_venues = 6
     if composite_book is not None and composite_book.fresh_venue_count > 0:
         comp_obi = round(float(composite_book.composite_obi), 4)
+        ext_raw = getattr(composite_book, 'external_obi', None)
+        ext_obi = round(float(ext_raw), 4) if (ext_raw is not None and math.isfinite(ext_raw)) else None
+        ext_venues = int(getattr(composite_book, 'external_venue_count', 0) or 0)
+        comp_includes_bn = bool(
+            getattr(composite_book, 'includes_binance_spot', False)
+            or ('binance_spot' in (getattr(composite_book, 'fresh_venues', ()) or ()))
+        )
         fut_lead_bps = round(float(composite_book.futures_lead_bps), 3)
         venue_agreement = round(float(composite_book.venue_agreement), 3)
         fresh_venues = int(composite_book.fresh_venue_count)
         total_venues = int(composite_book.total_venue_count)
+
+    has_live_range = bool(len(series_for_vol) >= 3 or len(bars_for_vol) >= 2)
 
     return SpreadFeatures(
         game_market=norm_pair,
@@ -548,6 +564,10 @@ def build_spread_features(
         venue_agreement=venue_agreement,
         fresh_venue_count=fresh_venues,
         total_venue_count=total_venues,
+        external_obi=ext_obi,
+        external_venue_count=ext_venues,
+        composite_includes_binance=comp_includes_bn,
+        has_live_range_sample=has_live_range,
     )
 
 
@@ -741,16 +761,21 @@ def evaluate_spread_signal(
         avail_options = viable_options
 
     ref_opt = next((o for o in avail_options if o.delay_seconds == 30), avail_options[0])
-    macro_opt = next((o for o in avail_options if o.delay_seconds >= 120 and o.high_odds_pct >= 80.0), None)
+    macro_opt = next(
+        (o for o in avail_options if o.delay_seconds >= 120 and max(o.high_odds_pct, o.low_odds_pct) >= 80.0),
+        None,
+    )
     preferred_opt = max(
-        [o for o in avail_options if not (o.delay_seconds == 60 and o.high_odds_pct < 80.0)] or avail_options,
-        key=lambda o: (o.high_odds_pct, 1 if o.delay_seconds == 30 else 0),
+        [o for o in avail_options if not (o.delay_seconds == 60 and max(o.high_odds_pct, o.low_odds_pct) < 80.0)]
+        or avail_options,
+        key=lambda o: (max(o.high_odds_pct, o.low_odds_pct), 1 if o.delay_seconds == 30 else 0),
     )
 
     ref_spread_bps = (ref_opt.spread / features.entry_price * 10000.0) if (not is_zero_spread_mode and features.entry_price > 0) else 0.75
     typ_30_bps = (features.realized_30s_move / features.entry_price * 10000.0) if features.entry_price > 0 else 1.5
 
-    # Multi-exchange composite order-book fusion & single-exchange spoof-wall detection
+    # Multi-exchange composite order-book fusion (no Binance Spot double-counting)
+    # & uncontaminated single-exchange spoof-wall detection using non-Binance venues.
     has_composite = (
         features.composite_obi is not None
         and math.isfinite(features.composite_obi)
@@ -758,9 +783,20 @@ def evaluate_spread_signal(
     )
     if has_composite:
         assert features.composite_obi is not None
-        eff_obi = max(-1.0, min(1.0, 0.58 * float(features.composite_obi) + 0.42 * float(features.obi_l5)))
-        spoof_bull = features.obi_l5 >= 0.35 and float(features.composite_obi) <= -0.10
-        spoof_bear = features.obi_l5 <= -0.35 and float(features.composite_obi) >= 0.10
+        if features.composite_includes_binance:
+            eff_obi = max(-1.0, min(1.0, float(features.composite_obi)))
+        else:
+            eff_obi = max(-1.0, min(1.0, 0.72 * float(features.composite_obi) + 0.28 * float(features.obi_l5)))
+        if (
+            features.external_obi is not None
+            and math.isfinite(features.external_obi)
+            and features.external_venue_count >= 1
+        ):
+            ext_ref_obi = float(features.external_obi)
+        else:
+            ext_ref_obi = float(features.composite_obi)
+        spoof_bull = features.obi_l5 >= 0.35 and ext_ref_obi <= -0.10
+        spoof_bear = features.obi_l5 <= -0.35 and ext_ref_obi >= 0.10
     else:
         eff_obi = float(features.obi_l5)
         spoof_bull = False
@@ -894,11 +930,12 @@ def evaluate_spread_signal(
         regime = 'Exhaustion Reversal'
         bear += 4
         reasons.append(f'stretched +{max(features.delta_15s_bps, features.delta_30s_bps):.1f} bps spike exhausting')
-        if eff_obi <= -0.25:
+        if eff_obi <= -0.45:
             bear += 2
-            reasons.append(f'seller depth absorbing top (OBI {eff_obi:+.2f})')
-        elif eff_obi <= -0.18:
+            reasons.append(f'heavy seller depth absorbing top (OBI {eff_obi:+.2f})')
+        elif eff_obi <= -0.30:
             bear += 1
+            reasons.append(f'seller depth absorbing top (OBI {eff_obi:+.2f})')
         if tfi2 <= -0.20 or features.tfi_5s <= -0.15:
             bear += 2
             reasons.append('aggressive reversal selling')
@@ -916,11 +953,12 @@ def evaluate_spread_signal(
         regime = 'Support Bounce'
         bull += 4
         reasons.append(f'oversold {min(features.delta_15s_bps, features.delta_30s_bps):.1f} bps drop bouncing')
-        if eff_obi >= 0.25:
+        if eff_obi >= 0.45:
             bull += 2
-            reasons.append(f'buyer depth absorbing bottom (OBI {eff_obi:+.2f})')
-        elif eff_obi >= 0.18:
+            reasons.append(f'heavy buyer depth absorbing bottom (OBI {eff_obi:+.2f})')
+        elif eff_obi >= 0.30:
             bull += 1
+            reasons.append(f'buyer depth absorbing bottom (OBI {eff_obi:+.2f})')
         if tfi2 >= 0.20 or features.tfi_5s >= 0.15:
             bull += 2
             reasons.append('aggressive reversal buying')
@@ -938,11 +976,12 @@ def evaluate_spread_signal(
         regime = 'Macro 3m Reversal'
         bear += 4
         reasons.append(f'3m overextension +{features.delta_180s_bps:.1f} bps at 60s high')
-        if eff_obi <= -0.15:
+        if eff_obi <= -0.45:
             bear += 2
-            reasons.append(f'composite sellers capping peak (OBI {eff_obi:+.2f})')
-        elif eff_obi <= 0.0:
+            reasons.append(f'heavy composite sellers capping peak (OBI {eff_obi:+.2f})')
+        elif eff_obi <= -0.30:
             bear += 1
+            reasons.append(f'composite sellers capping peak (OBI {eff_obi:+.2f})')
         if tfi2 <= -0.15 or features.delta_2s_bps <= -0.20:
             bear += 1
         if features.delta_180s_bps >= 26.0 or features.macro_rsi_14 >= 70.0:
@@ -955,11 +994,12 @@ def evaluate_spread_signal(
         regime = 'Macro 3m Bounce'
         bull += 4
         reasons.append(f'3m oversold drop {features.delta_180s_bps:.1f} bps at 60s low')
-        if eff_obi >= 0.15:
+        if eff_obi >= 0.45:
             bull += 2
-            reasons.append(f'composite buyers defending low (OBI {eff_obi:+.2f})')
-        elif eff_obi >= 0.0:
+            reasons.append(f'heavy composite buyers defending low (OBI {eff_obi:+.2f})')
+        elif eff_obi >= 0.30:
             bull += 1
+            reasons.append(f'composite buyers defending low (OBI {eff_obi:+.2f})')
         if tfi2 >= 0.15 or features.delta_2s_bps >= 0.20:
             bull += 1
         if features.delta_180s_bps <= -26.0 or features.macro_rsi_14 <= 30.0:
@@ -971,11 +1011,12 @@ def evaluate_spread_signal(
         regime = 'Range-Top Reversal'
         bear += 4
         reasons.append(f'60s range top ({features.range_pos_60s*100:.0f}% of {features.range_60s_bps:.1f} bps swing)')
-        if eff_obi <= -0.15:
+        if eff_obi <= -0.45:
             bear += 2
-            reasons.append(f'seller depth capping high (OBI {eff_obi:+.2f})')
-        elif eff_obi <= 0.0:
+            reasons.append(f'heavy seller depth capping high (OBI {eff_obi:+.2f})')
+        elif eff_obi <= -0.28:
             bear += 1
+            reasons.append(f'seller depth capping high (OBI {eff_obi:+.2f})')
         if features.delta_5s_bps >= 4.0 or features.delta_15s_bps >= 6.0:
             bear += 1
             reasons.append('fast spike overextension fading')
@@ -986,11 +1027,12 @@ def evaluate_spread_signal(
         regime = 'Range-Bottom Bounce'
         bull += 4
         reasons.append(f'60s range bottom ({features.range_pos_60s*100:.0f}% of {features.range_60s_bps:.1f} bps swing)')
-        if eff_obi >= 0.15:
+        if eff_obi >= 0.45:
             bull += 2
-            reasons.append(f'buyer depth absorbing low (OBI {eff_obi:+.2f})')
-        elif eff_obi >= 0.0:
+            reasons.append(f'heavy buyer depth absorbing low (OBI {eff_obi:+.2f})')
+        elif eff_obi >= 0.28:
             bull += 1
+            reasons.append(f'buyer depth absorbing low (OBI {eff_obi:+.2f})')
         if features.delta_5s_bps <= -4.0 or features.delta_15s_bps <= -6.0:
             bull += 1
             reasons.append('fast drop oversold snapback')
@@ -1124,7 +1166,9 @@ def evaluate_spread_signal(
             return features.realized_15s_move
         if sec <= 30:
             return features.realized_30s_move
-        return features.realized_60s_move
+        if sec <= 60:
+            return features.realized_60s_move
+        return features.realized_60s_move * math.sqrt(sec / 60.0)
 
     best_opt: SpreadContractOption | None = None
     best_rank = -999.0
@@ -1134,26 +1178,33 @@ def evaluate_spread_signal(
     best_vol_ok = False
 
     if is_zero_spread_mode:
-        # Calibrated directional alpha z-score (grounded in non-overlapping 8h Binance & 2h live DeTrade audits)
+        # Calibrated directional alpha z-score discounted for realistic +2s to +3s human click latency
+        # (grounded in non-overlapping 8h Binance microstructure audit: 75% at +0s -> ~65% at +3s).
         if regime in {'Exhaustion Reversal', 'Support Bounce'}:
-            base_z = 0.23 + 0.075 * min(4, max(0, top_score - 4))
+            base_z = 0.20 + 0.055 * min(4, max(0, top_score - 4))
         elif regime in {'Macro 3m Reversal', 'Macro 3m Bounce'}:
-            base_z = 0.21 + 0.065 * min(4, max(0, top_score - 4))
+            base_z = 0.18 + 0.050 * min(4, max(0, top_score - 4))
         elif is_reversal:
-            base_z = 0.18 + 0.060 * min(4, max(0, top_score - 4))
+            base_z = 0.16 + 0.050 * min(4, max(0, top_score - 4))
         else:
             # Order-book launches decay faster on human click lag -> require extra conviction
-            base_z = 0.19 + 0.065 * min(4, max(0, top_score - 4))
+            base_z = 0.16 + 0.055 * min(4, max(0, top_score - 4))
         if top_score < min_score or margin < min_margin:
             base_z = 0.02 * top_score
 
         has_better_payout_alt = any(
             o.odds_for_direction(dir_key) >= 80.0 for o in avail_options
         )
+        dir_macro_opt = next(
+            (o for o in avail_options if o.delay_seconds >= 120 and o.odds_for_direction(dir_key) >= 80.0),
+            None,
+        )
+        any_dir_payout_ok = False
         for opt in avail_options:
             payout_pct = opt.odds_for_direction(dir_key)
             if payout_pct < eff_min_payout:
                 continue
+            any_dir_payout_ok = True
             # Per Option A: skip weak BTC 1m (+75%) unless edge is extreme (score>=7, margin>=4)
             is_weak_1m = opt.delay_seconds == 60 and payout_pct < 80.0
             if is_weak_1m and has_better_payout_alt and not (top_score >= 7 and margin >= 4):
@@ -1166,9 +1217,15 @@ def evaluate_spread_signal(
                 if opt.delay_seconds <= 15
                 else max(features.range_30s_bps, features.range_60s_bps * 0.65, features.range_15s_bps)
             )
-            # Dead-flat tie guard: block frozen / sub-tick ranges to cut exact-tie settlement risk
+            # Dead-flat tie guard: block freshly frozen markets directly using live_rng when live samples exist
             min_flat_bps = 0.85 if opt.delay_seconds <= 30 else 0.40
-            has_motion = (live_rng <= 0.0 and typ_move_bps <= 0.0) or max(live_rng, typ_move_bps) >= min_flat_bps
+            if features.has_live_range_sample:
+                has_motion = live_rng >= min_flat_bps
+            else:
+                has_motion = (
+                    (live_rng <= 0.0 and typ_move_bps <= 0.0)
+                    or (live_rng >= min_flat_bps if live_rng > 0.0 else typ_move_bps >= min_flat_bps)
+                )
             ratio = typ_move_bps
 
             # Horizon selection preference calibrated for calm human entries & exact payout tiers:
@@ -1184,7 +1241,7 @@ def evaluate_spread_signal(
                     horizon_mult = 0.88
             elif opt.delay_seconds <= 30:
                 # BTC 30s (+85%) / SOL 30s (+80%): core sweet spot for reversals & clean launches
-                if is_macro_reversal and macro_opt is not None:
+                if is_macro_reversal and dir_macro_opt is not None:
                     horizon_mult = 0.94
                 else:
                     horizon_mult = 1.08
@@ -1203,10 +1260,12 @@ def evaluate_spread_signal(
                     horizon_mult = 0.90
 
             z_net = base_z * horizon_mult
-            p_win = max(0.05, min(0.76, _norm_cdf(z_net)))
-            ev = (p_win * payout_mult) - (1.0 - p_win)
+            p_win = max(0.05, min(0.70, _norm_cdf(z_net)))
+            # Conservative tie friction drag (shorter expiries have higher exact-tie risk)
+            tie_drag = 0.012 if opt.delay_seconds <= 30 else 0.003
+            ev = (p_win * payout_mult) - (1.0 - p_win) - tie_drag
 
-            rank = (100.0 + ev) if has_motion else (typ_move_bps - 10.0)
+            rank = (100.0 + ev) if has_motion else (live_rng - 10.0)
             if is_weak_1m:
                 rank -= 0.05  # Prefer 30s (+85%) / 2m (+80%) whenever close
             if rank > best_rank:
@@ -1218,6 +1277,27 @@ def evaluate_spread_signal(
                 best_vol_ok = has_motion
 
         if best_opt is None:
+            if not any_dir_payout_ok and tentative_dir != SignalDirection.NO_TRADE:
+                top_dir_pay = max(o.odds_for_direction(dir_key) for o in avail_options)
+                return SpreadDecision(
+                    direction=SignalDirection.NO_TRADE,
+                    quality='PAYOUT_TOO_LOW',
+                    bull_score=bull,
+                    bear_score=bear,
+                    margin=margin,
+                    confidence_pct=50,
+                    regime_label='Payout Protection',
+                    reason=(
+                        f'{features.game_market} {dir_key} payout dropped to +{top_dir_pay:.0f}% '
+                        f'(below our +{eff_min_payout:.0f}% minimum edge threshold).'
+                    ),
+                    selected_option=preferred_opt,
+                    entry_price=features.entry_price,
+                    target_price=None,
+                    move_to_spread_ratio=0.0,
+                    stake_tier='DEFENSIVE',
+                    stake_recommendation='🛡️ Payout Too Low',
+                )
             best_opt = preferred_opt
     else:
         # Legacy explicit spread > 0 EV path (preserved for spread-barrier unit tests)

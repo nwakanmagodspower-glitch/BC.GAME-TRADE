@@ -39,26 +39,38 @@ async def spread_status_command(update: Update, context: ContextTypes.DEFAULT_TY
     comp = composite_orderbook_service.status_summary()
     conn = comp.get('connected') or {}
 
-    bn_status = '🟢 Connected' if market_data_service.connected else '🔴 Reconnecting'
+    bn_ok = bool(market_data_service.connected)
+    bn_status = '🟢 Live' if bn_ok else '🔴 Reconnecting'
     dt_status = (
-        '🟢 Full WS Sync (500ms Index + Live type=1 Payouts)'
+        '🟢 WS Synced (500ms Index)'
         if status['connected']
-        else '🟡 Public REST Fallback (send /set_token for Full WS Sync)'
+        else '🟡 REST Fallback (/set_token)'
     )
-    comp_line = (
-        f'BFut {"🟢" if conn.get("binance_fut") else "🔴"} | '
-        f'OKX {"🟢" if conn.get("okx") else "🔴"} | '
-        f'BybitS {"🟢" if conn.get("bybit_spot") else "🔴"} | '
-        f'BybitF {"🟢" if conn.get("bybit_fut") else "🔴"}'
+    sockets_up = sum(1 for v in conn.values() if v) + (1 if bn_ok else 0)
+    books_up = (
+        (1 if bn_ok else 0)
+        + (1 if conn.get('binance_fut') else 0)
+        + (2 if conn.get('okx') else 0)
+        + (1 if conn.get('bybit_spot') else 0)
+        + (1 if conn.get('bybit_fut') else 0)
     )
 
     lines = [
-        '🛰 BCGAME CLASSIC HIGH LOW STATUS (ZERO SPREAD)\n',
-        f'• Binance Spot WS: {bn_status}',
-        f'• Composite Books: {comp_line}',
-        f'• DeTrade Feed (type=1): {dt_status}',
-        f'• Engine: {settings.strategy_version}\n',
+        '<b>🛰️ BC.GAME CLASSIC HIGH LOW</b>',
+        '<i>Zero-Spread Live Status</i>\n',
+        f'• Binance Spot: {bn_status}',
+        f'• Order Books ({sockets_up}/5 sockets • {books_up}/6 L5):',
+        f'   Binance Fut {"🟢" if conn.get("binance_fut") else "🔴"} | OKX Spot+Swap {"🟢" if conn.get("okx") else "🔴"}',
+        f'   Bybit Spot {"🟢" if conn.get("bybit_spot") else "🔴"} | Bybit Fut {"🟢" if conn.get("bybit_fut") else "🔴"}',
+        f'• DeTrade Index: {dt_status}',
+        f'• Engine: <code>{settings.strategy_version}</code>',
     ]
+
+    from datetime import datetime, timedelta, timezone
+    now_dt = datetime.now(timezone.utc)
+    tz_off = int(settings.display_timezone_offset_hours)
+    tz_lbl = settings.display_timezone_label or 'UTC'
+    local_tz = timezone(timedelta(hours=tz_off))
 
     for pair in SUPPORTED_SPREAD_PAIRS:
         p_info = status['pairs'].get(pair) or {}
@@ -66,29 +78,43 @@ async def spread_status_command(update: Update, context: ContextTypes.DEFAULT_TY
         age = p_info.get('age_seconds')
         p_str = format_price(price, pair) if price else 'warming up'
         age_str = f' ({age:.1f}s)' if isinstance(age, (int, float)) else ''
-        is_open = spread_odds_registry.is_pair_online(pair)
+        is_open = spread_odds_registry.is_pair_online(pair, now=now_dt)
         opts = spread_odds_registry.get_options_for_pair(pair, include_closed=True)
-        opt_parts = [
-            f'{format_duration_label(o.delay_seconds)}: +{o.high_odds_pct:.0f}%'
-            for o in opts
-        ]
+        opt_parts = []
+        for o in opts:
+            lbl = format_duration_label(o.delay_seconds)
+            note = ' (extreme only)' if (o.delay_seconds == 60 and o.high_odds_pct < 80.0) else ''
+            opt_parts.append(f'{lbl}: +{o.high_odds_pct:.0f}%{note}')
         state_badge = '🟢 OPEN' if is_open else '🔒 CLOSED'
-        lines.append(f'🔹 {pair} [{state_badge}]: {p_str}{age_str}')
+        lines.append('')
+        lines.append(f'🔹 <b>{pair}</b> [{state_badge}] — {p_str}{age_str}')
         if is_open:
-            lines.append('   ' + (' | '.join(opt_parts) if opt_parts else 'No contracts'))
+            lines.append('   Payouts: ' + (' | '.join(opt_parts) if opt_parts else 'No contracts'))
         else:
-            lines.append(
-                '   '
-                + spread_odds_registry.format_closed_reason(
-                    pair,
-                    tz_offset_hours=settings.display_timezone_offset_hours,
-                    tz_label=settings.display_timezone_label,
+            reopen = spread_odds_registry.get_reopen_time(pair, now=now_dt)
+            if reopen is not None:
+                rem_s = max(0, int((reopen - now_dt).total_seconds()))
+                hrs, rem = divmod(rem_s, 3600)
+                mins = rem // 60
+                eta = f'{hrs}h {mins:02d}m' if hrs > 0 else f'{mins}m'
+                lines.append(
+                    f'   Reopens: {reopen.astimezone(local_tz).strftime("%H:%M")} {tz_lbl} '
+                    f'({reopen.strftime("%H:%M")} UTC • in {eta})'
                 )
-            )
+            else:
+                lines.append('   Orders are currently paused on BC.GAME.')
             if opt_parts:
                 lines.append('   Last odds: ' + ' | '.join(opt_parts))
 
     if not status['connected']:
-        lines.append('\n💡 Tip: Send /set_token <token> to stream live type=1 Payouts & 500ms WS sync.')
+        lines.append('\n💡 Tip: Send <code>/set_token &lt;token&gt;</code> for live 500ms WS sync & payouts.')
 
-    await update.effective_chat.send_message('\n'.join(lines))
+    payload = '\n'.join(lines)
+    try:
+        await update.effective_chat.send_message(
+            payload,
+            parse_mode='HTML',
+            disable_web_page_preview=True,
+        )
+    except TypeError:
+        await update.effective_chat.send_message(payload)

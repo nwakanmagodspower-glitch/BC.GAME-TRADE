@@ -36,7 +36,7 @@ AUTH_FAILURE_CODES = {603, 3100}
 
 
 class DeTradeObserver:
-    """High Low Spread (type=3) live odds, sentiment & 500ms Composite Index listener."""
+    """Classic High Low (type=1, Zero Spread) live payouts, sentiment & 500ms Composite Index listener."""
 
     def __init__(
         self,
@@ -54,6 +54,7 @@ class DeTradeObserver:
         self.latest_ticks: dict[str, dict[str, Any]] = {}
         self.latest_tick: dict[str, Any] | None = None
         self.last_error: str | None = None
+        self.last_metadata_error: str | None = None
         self.connected: bool = False
         self._task: asyncio.Task | None = None
         self._public_refresh_task: asyncio.Task | None = None
@@ -110,8 +111,9 @@ class DeTradeObserver:
                             for item in (body.get('data') or []):
                                 if isinstance(item, dict) and spread_odds_registry.update_odds_item(item, source='LIVE_REST'):
                                     updated_odds += 1
-        except Exception:
-            pass
+            self.last_metadata_error = None
+        except Exception as exc:
+            self.last_metadata_error = f'{type(exc).__name__}: {exc}'
         return updated_odds
 
     async def bootstrap_history(
@@ -180,9 +182,14 @@ class DeTradeObserver:
             # Skip already-ingested historical ticks from overlapping REST windows
             return False
         if t == prev_ts and sym in self.latest_ticks:
-            # Refresh liveness timestamp when the latest 500ms index tick has not changed yet
-            self.latest_ticks[sym]['received_monotonic'] = time.monotonic()
-            self.latest_ticks[sym]['received_at'] = datetime.now(timezone.utc)
+            # Only refresh liveness while the underlying DeTrade server timestamp is still recent;
+            # prevents a genuinely frozen feed during REST polling from masquerading as fresh forever.
+            prev_entry = self.latest_ticks[sym]
+            prev_ev = prev_entry.get('event_time')
+            now_check = datetime.now(timezone.utc)
+            if isinstance(prev_ev, datetime) and (now_check - prev_ev).total_seconds() <= 3.0:
+                prev_entry['received_monotonic'] = time.monotonic()
+                prev_entry['received_at'] = now_check
             return True
 
         self._last_tick_ts[sym] = t
@@ -387,8 +394,8 @@ class DeTradeObserver:
                 return [x for x in resp if isinstance(x, dict) and 'p' in x and 't' in x]
         return []
 
-    async def _consume(self, decoded: Any) -> bool:
-        if self._contains_auth_failure(decoded):
+    async def _consume(self, decoded: Any, *, _skip_auth_check: bool = False) -> bool:
+        if not _skip_auth_check and self._contains_auth_failure(decoded):
             await self.token_provider.invalidate()
             self._force_credential_refresh = True
             self.last_error = 'DeTrade authorization expired or requires refresh.'
@@ -482,7 +489,7 @@ class DeTradeObserver:
                                 timeout=settings.detrade_ping_timeout_seconds,
                             )
                         except TimeoutError:
-                            self.last_error = 'DeTrade spread feed timed out.'
+                            self.last_error = 'DeTrade High Low feed timed out.'
                             return None
                         try:
                             decoded = self._decode_frame(frame)
@@ -495,7 +502,7 @@ class DeTradeObserver:
                             self.last_error = 'DeTrade authorization expired or requires refresh.'
                             await self.notify_owner_token_alert('auth_failure')
                             return None
-                        if await self._consume(decoded) and first_frame_only:
+                        if await self._consume(decoded, _skip_auth_check=True) and first_frame_only:
                             return self.latest_tick
                 finally:
                     heartbeat.cancel()
@@ -531,17 +538,17 @@ class DeTradeObserver:
                     timeout=timeout,
                 )
             except TimeoutError:
-                self.last_error = 'DeTrade spread probe timed out.'
+                self.last_error = 'DeTrade High Low probe timed out.'
                 return self.latest_tick
 
     async def _run_public_fallback_poller(self) -> None:
-        """Keep DeTrade Composite Index fresh when WS is disconnected AND refresh live spreads/odds every 15s."""
+        """Keep DeTrade Composite Index fresh when WS is disconnected AND refresh live High Low payouts/status every 15s."""
         last_odds_refresh = 0.0
         while not self._stop.is_set():
             try:
                 now_m = time.monotonic()
-                # Always keep live dynamic BC.GAME spreads, payouts & onlineStatus fresh every 15s
-                # even while WS is connected (DeTrade does not push odds/change frames for every spread shift).
+                # Always keep live BC.GAME payouts, orderStatus & allowTradeTime fresh every 15s
+                # even while WS is connected (DeTrade does not always push every market-closure transition).
                 if (now_m - last_odds_refresh) >= 15.0:
                     last_odds_refresh = now_m
                     creds = await self.token_provider.get_credentials()
@@ -626,6 +633,7 @@ class DeTradeObserver:
             'enabled': settings.detrade_ws_enabled,
             'connected': self.connected,
             'last_error': self.last_error,
+            'last_metadata_error': self.last_metadata_error,
             'pairs': pairs_status,
             'spread_odds': spread_odds_registry.snapshot_summary(),
         }

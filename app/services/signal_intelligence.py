@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import time
 from typing import Any
@@ -15,8 +15,11 @@ from app.integrations.detrade_spread import (
     SUPPORTED_SPREAD_PAIRS,
     get_pair_spec,
 )
-from app.integrations.market_data.base import BookTicker
-from app.integrations.market_data.composite_book import composite_orderbook_service
+from app.integrations.market_data.base import BookTicker, DepthSnapshot
+from app.integrations.market_data.composite_book import (
+    composite_orderbook_service,
+    compute_exp_weighted_obi,
+)
 from app.models.entities import SignalDirection
 from app.services.market_data import MarketSnapshot, market_data_service
 from app.signals.microstructure.features import calculate_obi_l5
@@ -32,10 +35,27 @@ settings = get_settings()
 ENGINE_NAME = SPREAD_ENGINE_VERSION
 
 
+def _binance_exp_obi(depth: DepthSnapshot | None, book: BookTicker) -> float:
+    """Compute Binance Spot OBI using the same exp(-0.55k) + $1M cap formula as the other 5 venues."""
+    if depth and depth.bids and depth.asks:
+        bids = [(b.price, b.quantity) for b in depth.bids[:5]]
+        asks = [(a.price, a.quantity) for a in depth.asks[:5]]
+        mid, _, obi = compute_exp_weighted_obi(bids, asks)
+        if mid > 0.0:
+            return obi
+    mid_top, _, obi_top = compute_exp_weighted_obi(
+        [(book.best_bid_price, book.best_bid_qty)],
+        [(book.best_ask_price, book.best_ask_qty)],
+    )
+    if mid_top > 0.0:
+        return obi_top
+    return calculate_obi_l5(depth, book)
+
+
 @dataclass(frozen=True)
 class IntelligenceResult:
-    market: str                    # Binance symbol e.g. 'XRPUSDT'
-    game_market: str               # BC.Game Spread pair e.g. 'XRP/USD'
+    market: str                    # Binance symbol e.g. 'BTCUSDT'
+    game_market: str               # BC.GAME Classic High Low pair e.g. 'BTC/USD'
     direction: SignalDirection
     quality: str
     reference_price: float | None
@@ -68,11 +88,11 @@ def _resolve_supported_pair(raw: str | None) -> str | None:
 
 
 class SignalIntelligenceService:
-    """High Low Spread multi-pair breakout & cross-exchange lead-lag scanner."""
+    """Classic High Low (type=1, Zero Spread) multi-exchange order-book & exhaustion reversal scanner."""
 
     def __init__(self) -> None:
         self._scan_locks: dict[str, asyncio.Lock] = {p: asyncio.Lock() for p in SUPPORTED_SPREAD_PAIRS}
-        self._last_results: dict[str, tuple[float, IntelligenceResult]] = {}
+        self._last_results: dict[str, tuple[float, IntelligenceResult, bool]] = {}
         self._last_result: IntelligenceResult | None = None
         self._last_result_at: float = 0.0
         self._last_compute_duration_ms: int | None = None
@@ -95,7 +115,7 @@ class SignalIntelligenceService:
             'coalesced_cache_hits': self._cache_hit_count,
         }
 
-    async def scan(self, pair_or_symbol: str | None = None) -> IntelligenceResult:
+    async def scan(self, pair_or_symbol: str | None = None, *, include_hot_pairs: bool = True) -> IntelligenceResult:
         game_market = _resolve_supported_pair(pair_or_symbol)
         if game_market is None:
             raw_str = (pair_or_symbol or '').upper()
@@ -116,25 +136,47 @@ class SignalIntelligenceService:
         coalesce_s = max(0.0, settings.signal_scan_coalesce_ms / 1000.0)
         cached = self._last_results.get(game_market)
         if cached is not None and coalesce_s > 0:
-            cached_at, cached_res = cached
-            if cached_res.service_available and (time.monotonic() - cached_at) <= coalesce_s:
+            cached_at, cached_res, cached_has_hot = cached
+            if (
+                cached_res.service_available
+                and (time.monotonic() - cached_at) <= coalesce_s
+                and (not include_hot_pairs or cached_has_hot or cached_res.direction != SignalDirection.NO_TRADE)
+            ):
                 self._cache_hit_count += 1
                 return cached_res
 
         lock = self._scan_locks.setdefault(game_market, asyncio.Lock())
         async with lock:
             started = time.monotonic()
-            result = await self._compute(game_market, spec.binance_symbol)
+            result = await self._compute(game_market, spec.binance_symbol, include_hot_pairs=include_hot_pairs)
             elapsed_ms = max(0, int((time.monotonic() - started) * 1000))
             now_m = time.monotonic()
             self._last_compute_duration_ms = elapsed_ms
             self._compute_count += 1
             self._last_result = result
             self._last_result_at = now_m
-            self._last_results[game_market] = (now_m, result)
+            self._last_results[game_market] = (now_m, result, include_hot_pairs)
             return result
 
-    async def _compute(self, game_market: str, binance_symbol: str) -> IntelligenceResult:
+    async def populate_hot_pairs(self, result: IntelligenceResult) -> IntelligenceResult:
+        """Compute sibling hot_pairs once on the final NO_TRADE card (avoids 36x wasted work during watch loop)."""
+        if not result.service_available or result.direction != SignalDirection.NO_TRADE:
+            return result
+        if result.quality in {'UNAVAILABLE', 'MARKET_CLOSED', 'PAYOUT_TOO_LOW'}:
+            return result
+        max_age = max(float(settings.market_data_max_age_seconds), 5.0)
+        hot_pairs = await self._find_hot_pairs(exclude_pair=result.game_market, max_age=max_age)
+        details = dict(result.engine_details or {})
+        details['hot_pairs'] = hot_pairs
+        return replace(result, engine_details=details)
+
+    async def _compute(
+        self,
+        game_market: str,
+        binance_symbol: str,
+        *,
+        include_hot_pairs: bool = True,
+    ) -> IntelligenceResult:
         now_dt = datetime.now(timezone.utc)
         max_age = max(float(settings.market_data_max_age_seconds), 5.0)
 
@@ -214,29 +256,9 @@ class SignalIntelligenceService:
         dt_bars = list(detrade_ms.bars_5s) if detrade_ms else []
         bn_bars = list(binance_ms.bars_5s) if binance_ms else []
 
-        # Fallback: synthesize bars from candles if cold-started with only 1m candles in unit tests
-        if not dt_bars and not bn_bars and candles:
-            from app.integrations.market_data.five_second_bar import FiveSecondBar
-            bn_bars = [
-                FiveSecondBar(
-                    bucket_ts=int(c.open_time.timestamp()),
-                    open=c.open,
-                    high=c.high,
-                    low=c.low,
-                    close=c.close,
-                    volume=c.volume,
-                    quote_volume=c.quote_volume,
-                    trades_count=c.trade_count,
-                    taker_buy_volume=c.taker_buy_base_volume,
-                    taker_sell_volume=max(0.0, c.volume - c.taker_buy_base_volume),
-                    closed=c.closed,
-                )
-                for c in candles[-20:]
-            ]
-
         try:
             bn_depth = binance_ms.depth if (binance_ms and getattr(binance_ms, 'depth_is_fresh', True)) else None
-            bn_obi_val = calculate_obi_l5(bn_depth, bn_book) if bn_book is not None else None
+            bn_obi_val = _binance_exp_obi(bn_depth, bn_book) if bn_book is not None else None
             comp_snap = composite_orderbook_service.get_snapshot(
                 game_market,
                 binance_spot_mid=(bn_book.mid_price if bn_book is not None else None),
@@ -267,7 +289,7 @@ class SignalIntelligenceService:
                 market_snapshot=binance_spot_snap,
                 features=None,
                 decision=None,
-                reason=f'{game_market} spread feature calculation failed ({type(exc).__name__}).',
+                reason=f'{game_market} High Low feature calculation failed ({type(exc).__name__}).',
                 service_available=False,
             )
 
@@ -302,7 +324,7 @@ class SignalIntelligenceService:
             )
 
         hot_pairs: list[str] = []
-        if decision.direction == SignalDirection.NO_TRADE:
+        if include_hot_pairs and decision.direction == SignalDirection.NO_TRADE and decision.quality not in {'MARKET_CLOSED', 'PAYOUT_TOO_LOW', 'UNAVAILABLE'}:
             hot_pairs = await self._find_hot_pairs(exclude_pair=game_market, max_age=max_age)
 
         details = {
@@ -387,7 +409,7 @@ class SignalIntelligenceService:
                 )
                 candles = await market_data_service.get_cached_candles(spec.binance_symbol)
                 bn_depth = bn_ms.depth if (bn_ms and getattr(bn_ms, 'depth_is_fresh', True)) else None
-                bn_obi_val = calculate_obi_l5(bn_depth, bn_book) if bn_book is not None else None
+                bn_obi_val = _binance_exp_obi(bn_depth, bn_book) if bn_book is not None else None
                 comp_snap = composite_orderbook_service.get_snapshot(
                     pair_key,
                     binance_spot_mid=(bn_book.mid_price if bn_book is not None else None),

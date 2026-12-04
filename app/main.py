@@ -10,7 +10,7 @@ from pathlib import Path
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from sqlalchemy import text
-from telegram import Update
+from telegram import BotCommand, BotCommandScopeChat, BotCommandScopeDefault, Update
 
 from app.bot.application import build_telegram_application
 from app.core.config import get_settings
@@ -74,6 +74,28 @@ async def lifespan(app: FastAPI):
     if telegram_app is not None and startup_check.ok:
         await telegram_app.initialize()
         await telegram_app.start()
+        try:
+            await telegram_app.bot.set_my_commands(
+                [BotCommand('start', 'Open Classic High Low AI menu')],
+                scope=BotCommandScopeDefault(),
+            )
+            if settings.owner_telegram_id:
+                await telegram_app.bot.set_my_commands(
+                    [
+                        BotCommand('start', 'Open Classic High Low AI menu'),
+                        BotCommand('hl_status', 'Live sockets, books & open/closed markets'),
+                        BotCommand('preflight', 'Read-only live session readiness check'),
+                        BotCommand('admin', 'Owner control panel & validation stats'),
+                        BotCommand('set_token', 'Update 7-day DeTrade WS token'),
+                        BotCommand('approve', 'Fast-track approve a user'),
+                        BotCommand('suspend', 'Suspend a user by Telegram ID'),
+                        BotCommand('restore', 'Restore a suspended user'),
+                        BotCommand('broadcast', 'Draft an approved-user broadcast'),
+                    ],
+                    scope=BotCommandScopeChat(chat_id=settings.owner_telegram_id),
+                )
+        except Exception as exc:
+            logging.getLogger('app.main').warning('Unable to sync Telegram command menu: %s', exc)
         await lead_funnel_scheduler.start(telegram_app.bot)
     try:
         yield

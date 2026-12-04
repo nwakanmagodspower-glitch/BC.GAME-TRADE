@@ -1,20 +1,19 @@
-# BCGAME TRADE — High/Low Spread AI
+# BC.GAME AI — Classic High Low (Zero Spread)
 
-Telegram AI signal scanner built exclusively for **BC.GAME Crypto High/Low Spread** (`BC_HIGH_LOW_SPREAD`, `https://bc.game/trading/spread`).
+Telegram AI signal scanner built exclusively for **BC.GAME Classic High Low** (`BC_HIGH_LOW`, `type=1`, Zero Spread, `https://bc.game/trading`).
 
 ## Supported Pairs & Timers
-- **BTC/USD** (`30s` / `60s` — Default Chart)
-- **XRP/USD** (`15s` / `30s` — Tightest Spread Edge)
-- **SOL/USD** (`15s` / `30s` — Fast Liquidity)
-- **DOGE/USD** (`15s` / `30s` — Up to `+120%` Payout)
+- **BTC/USD** — `30s (+85%)`, `2m (+80% calm entries)` *(default pair; `1m +75%` skipped unless extreme edge)*
+- **SOL/USD** — `15s (+85%)`, `30s (+80%)` *(`5s` excluded as a human-latency trap)*
 
-Users default to `BTC/USD` and can switch their locked chart pair anytime via `🪙 Switch Pair`, with **unlimited concurrent scans** (`SIGNAL_USER_COOLDOWN_SECONDS=0`).
+Low-payout altcoins (`+15%–+65%`) and synthetic `STONKS/USD` are excluded. Users default to `BTC/USD` and can switch anytime via `🪙 Switch Pair`, with **unlimited scans** (`SIGNAL_USER_COOLDOWN_SECONDS=0`).
 
-## Active Engine (`SPREAD_BREAKOUT_V1`)
-- **Dual-Feed Synchronization**: Synchronizes real-time **Binance Spot** WebSockets (`bookTicker`, `trade`, `depth5@100ms`, `1m` candles) with **DeTrade's 500ms Composite Index** to measure sub-second cross-exchange lead-lag and rolling-normalized basis dislocation.
-- **Microstructure + Macro Confluence**: Combines L5 order-book depth imbalance, 2s/5s trade-flow acceleration, 10s wick-rejection defense, anti-snapback exhaustion reversals, and simultaneous 5s + 1m EMA/RSI alignment.
-- **Probabilistic EV Timer Selection**: Ranks available contract durations (`15s`, `30s`, `60s`) by calibrated drift-diffusion Win Probability and Net Expected Value (`EV > 0`) against the live Spread barrier (`Expected Move / Spread >= 1.15x`).
+## Active Engine (`HIGH_LOW_V1`)
+- **6 Live L5 Exchange Order Books**: Streams **Binance Spot**, **Binance USDT-M Futures**, **OKX Spot**, **OKX USDT-M Swap** (with live `ctVal` contract-size normalization), **Bybit Spot**, and **Bybit Linear Perpetual** (`orderbook.50` top-5 local books) alongside **DeTrade's 500ms Composite Index**. Uses exponential depth weighting, `$1M` per-level notional cap, crossed-book rejection, and `>10%` outlier filtering.
+- **Uncontaminated Spoof & Regime Guards**: Evaluates Binance Spot strictly against the 5 external exchange books to veto single-exchange spoof walls, blocks low-payout traps (`<75%`), enforces real `allowTradeTime` `Market Closed` protection, and detects freshly frozen markets (`DEAD_FLAT` tie guard).
+- **Two-Stage Calm Entries (`👀 GET READY → 🟢 ENTER`)**: Emits a live Stage-1 heads-up as an exhaustion reversal, 3m macro turn, range-extreme snapback, or anti-chase order-book launch matures, then updates to a confirmed entry card with a `4s–10s` human-friendly window.
 
 ## DeTrade 7-Day Token (`/set_token`)
-- **Recommended for Peak Signal Quality**: Sending `/set_token <token>` connects the authenticated DeTrade WebSocket (`wss://websocket.detrade.com/ws`), enabling real-time 500ms index tick streaming alongside Binance WS plus live dynamic Spread & Payout updates (`/binarySpreadOrder/odds/change/subscribe`).
-- **Automatic Zero-Downtime Fallback**: If the 7-day token expires before renewal, the bot notifies the owner and automatically maintains live syncing via DeTrade's public Composite Index REST endpoint + Binance WebSockets so users never experience downtime.
+- **Full WS Sync**: Sending `/set_token <token>` connects the authenticated DeTrade WebSocket (`wss://websocket.detrade.com/ws`), streaming 500ms index ticks and live `type=1` payouts (`/binaryOrder/odds/change/subscribe`).
+- **Owner Commands**: `/hl_status` (live sockets, books & open/closed status), `/preflight`, `/admin`, `/set_token`, `/approve`, `/suspend`, `/restore`, `/broadcast`.
+- **Automatic Fallback**: If the 7-day token expires, the bot alerts the owner and continues syncing via DeTrade's public Composite Index REST endpoint + all 6 exchange order books.

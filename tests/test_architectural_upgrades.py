@@ -115,7 +115,7 @@ async def test_channel_gate_blocks_non_members(monkeypatch):
 
     await handlers.start(update, context)
     assert len(chat.messages) == 1
-    assert 'See Today’s Live Profits Before You Trade' in chat.messages[0]
+    assert 'Official VIP Trading Community' in chat.messages[0]
     # Verify only single join channel button exists (no verify button)
     markup = chat.markups[0]
     assert len(markup.inline_keyboard) == 1
@@ -155,10 +155,10 @@ async def test_chat_member_update_auto_unlocks_on_join(monkeypatch):
     assert len(sent_messages) >= 1
     assert sent_messages[0][0] == 444
     assert 'Welcome LeadFour!' in sent_messages[0][1]
-    assert 'daily profit goal' in sent_messages[0][1].lower()
-    # Keyboards include profit target choices
+    assert 'trading style' in sent_messages[0][1].lower()
+    # Keyboards include realistic risk-managed trading style choices
     buttons = [b.text for row in sent_messages[0][2].inline_keyboard for b in row]
-    assert '🎯 ₦10,000 / day' in buttons
+    assert '🛡️ Conservative (Small Flat Stakes)' in buttons
 
 
 @pytest.mark.asyncio

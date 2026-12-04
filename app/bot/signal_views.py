@@ -74,7 +74,7 @@ def build_pair_selector_keyboard(current_pair: str | None = None) -> InlineKeybo
 def format_scan_context(current_pair: str | None = None) -> str:
     pair = normalize_game_market(current_pair, default=settings.game_market)
     return (
-        f'⚡ BCGAME HIGH LOW (ZERO SPREAD) — {pair}\n\n'
+        f'⚡ BC.GAME HIGH LOW (ZERO SPREAD) — {pair}\n\n'
         '🎯 HIGH-PAYOUT CRYPTO PAIRS:\n'
         '• ₿ BTC/USD — 30s (+85%) • 2m (+80% calm entry)\n'
         '• ⚡ SOL/USD — 15s (+85%) • 30s (+80%)\n\n'
@@ -153,15 +153,15 @@ def format_signal(signal: Signal, *, was_armed: bool = False) -> str:
     reason_str = signal.status_reason or signal.decision_reason or decision.get('reason', '')
     quality = str(decision.get('quality') or '')
     header = (
-        f'⚡ BCGAME HIGH LOW — {pair} (ZERO SPREAD)\n\n'
+        f'⚡ BC.GAME HIGH LOW — {pair} (ZERO SPREAD)\n\n'
         if is_zero_spread
-        else f'⚡ BCGAME HIGH LOW — {pair}\n\n'
+        else f'⚡ BC.GAME HIGH LOW — {pair}\n\n'
     )
 
     if signal.direction == SignalDirection.NO_TRADE or signal.status == SignalStatus.NO_TRADE:
         if quality == 'MARKET_CLOSED':
             return (
-                f'⚡ BCGAME HIGH LOW — {pair}\n\n'
+                f'⚡ BC.GAME HIGH LOW — {pair}\n\n'
                 '🔒 MARKET CLOSED ON BC.GAME\n\n'
                 f'🕒 {reason_str}\n'
                 '🛡️ Capital Protection: Zero signals are issued while orders are locked.\n'
@@ -171,7 +171,7 @@ def format_signal(signal: Signal, *, was_armed: bool = False) -> str:
 
         if quality == 'PAYOUT_TOO_LOW':
             return (
-                f'⚡ BCGAME HIGH LOW — {pair}\n\n'
+                f'⚡ BC.GAME HIGH LOW — {pair}\n\n'
                 '⚠️ NO TRADE — Payout Protection Active\n\n'
                 f'💰 {reason_str}\n'
                 '🛡️ Capital Protection: We skip low-payout sessions where house edge is too steep.\n'
@@ -243,7 +243,10 @@ def format_signal(signal: Signal, *, was_armed: bool = False) -> str:
     be_wr = 10000.0 / (100.0 + max(1.0, payout_val))
 
     if is_zero_spread:
-        timer_line = f'⏱️ Timer: {dur_lbl}  |  💰 Payout: +{payout_val:.0f}% ({total_mult:.2f}X)  |  📏 Spread: 0.00\n'
+        timer_line = (
+            f'⏱️ Timer: {dur_lbl}  |  💰 Payout: +{payout_val:.0f}% ({total_mult:.2f}X)\n'
+            '📏 Spread: 0.00 (Zero Spread)\n'
+        )
         spread_line = ''
         finish_word = 'ABOVE' if signal.direction == SignalDirection.UP else 'BELOW'
         price_line = (
