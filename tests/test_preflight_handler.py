@@ -59,6 +59,6 @@ async def test_owner_preflight_reports_ready_for_high_low_spread(monkeypatch):
     await preflight_handler.preflight_command(update, SimpleNamespace())
 
     assert len(chat.messages) == 1
-    assert 'HIGH/LOW SPREAD PREFLIGHT' in chat.messages[0]
+    assert 'CLASSIC HIGH LOW PREFLIGHT' in chat.messages[0]
     assert 'READY TO SCAN' in chat.messages[0]
-    assert 'Instant entry is active' in chat.messages[0]
+    assert 'Zero-spread High Low (type=1)' in chat.messages[0]

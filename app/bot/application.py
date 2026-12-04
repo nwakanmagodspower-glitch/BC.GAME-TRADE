@@ -45,6 +45,7 @@ def build_telegram_application() -> Application | None:
     application.add_handler(CommandHandler('restore', restore_command))
     application.add_handler(CommandHandler('set_welcome_video', set_welcome_video_command))
     application.add_handler(CommandHandler('clear_welcome_video', clear_welcome_video_command))
+    application.add_handler(CommandHandler('hl_status', spread_status_command))
     application.add_handler(CommandHandler('spread_status', spread_status_command))
     application.add_handler(CommandHandler('preflight', preflight_command))
     application.add_handler(CommandHandler('set_token', set_token_command))

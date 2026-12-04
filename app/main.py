@@ -19,6 +19,7 @@ from app.core.startup import validate_settings
 from app.integrations.detrade_observer import detrade_observer
 from app.integrations.detrade_spread import SUPPORTED_SPREAD_PAIRS, get_pair_spec
 from app.integrations.detrade_token_provider import detrade_token_provider, usable_detrade_token
+from app.integrations.market_data.composite_book import composite_orderbook_service
 from app.services.background_coordinator import background_job_coordinator
 from app.services.broadcast_worker import broadcast_worker
 from app.services.detrade_token_service import DETRADE_TOKEN_KEY
@@ -47,6 +48,7 @@ async def lifespan(app: FastAPI):
 
     binance_symbols = [spec.binance_symbol for spec in SUPPORTED_SPREAD_PAIRS.values()]
     await market_data_service.start_multi(binance_symbols)
+    await composite_orderbook_service.start()
 
     if hasattr(detrade_token_provider, 'set_db_token_getter'):
         from app.models.entities import RuntimeSetting as _RS
@@ -87,6 +89,7 @@ async def lifespan(app: FastAPI):
             await worker_heartbeat_service.stop()
             await background_job_coordinator.stop()
         await detrade_observer.stop()
+        await composite_orderbook_service.stop()
         await market_data_service.stop()
 
 
@@ -182,6 +185,8 @@ async def health():
             'product': settings.default_product,
             'default_duration_seconds': settings.default_expiry_seconds,
             'strategy_version': settings.strategy_version,
+            'detrade_game_type': settings.detrade_game_type,
+            'high_low_url': settings.bcgame_spread_url,
             'spread_url': settings.bcgame_spread_url,
         },
         'signal_mode': settings.signal_mode,
@@ -211,6 +216,7 @@ async def health():
             'recent_trade_span_seconds': round(recent_trade_span, 3),
             'pairs': binance_pairs_status,
         },
+        'composite_order_books': composite_orderbook_service.status_summary(),
         'prediction_engine': signal_intelligence_service.operational_status(),
         'dedicated_worker': _worker_heartbeat_status() if not settings.run_background_jobs else None,
         'background_jobs': {

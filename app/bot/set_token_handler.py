@@ -38,7 +38,7 @@ async def set_token_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             '  • The raw JWT (starts with eyJ…)\n'
             '  • A full WebSocket URL from detrade.com\n'
             '  • A cURL command from DevTools\n\n'
-            'The bot will extract, validate, and activate live Spread updates automatically.'
+            'The bot will extract, validate, and activate live High Low (type=1) updates automatically.'
         )
         return
 
@@ -49,7 +49,7 @@ async def set_token_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await update.message.reply_text(f'❌ TOKEN REJECTED\n\n{result.error}')
         return
 
-    await update.message.reply_text('⏳ Token accepted — reconnecting High/Low Spread stream…')
+    await update.message.reply_text('⏳ Token accepted — reconnecting Classic High Low stream…')
 
     if hasattr(detrade_token_provider, '_invalidated'):
         detrade_token_provider._invalidated = False
@@ -67,7 +67,7 @@ async def set_token_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         if result.remaining_hours is not None else 'unknown'
     )
 
-    conn_status = '🟢 Connected & Live Spread Synced' if (detrade_observer.connected or latest) else '🟡 Saved (Connecting in background…)'
+    conn_status = '🟢 Connected & Live High Low Synced' if (detrade_observer.connected or latest) else '🟡 Saved (Connecting in background…)'
 
     await update.message.reply_text(
         '✅ DETRADE TOKEN SAVED\n\n'
@@ -75,5 +75,5 @@ async def set_token_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         f'• Valid Until: {expiry_str}\n'
         f'• Remaining: {remaining_str}\n'
         f'• Product: {settings.default_product}\n\n'
-        'Run /spread_status to inspect live Spreads and Composite Index prices.'
+        'Run /hl_status to inspect live High Low payouts, Composite Books & open status.'
     )

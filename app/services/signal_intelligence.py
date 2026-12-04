@@ -1,4 +1,4 @@
-"""High Low Spread (type=3) Market Intelligence Service."""
+"""Classic High Low (type=1, Zero Spread) Multi-Exchange Market Intelligence Service."""
 from __future__ import annotations
 
 import asyncio
@@ -16,8 +16,10 @@ from app.integrations.detrade_spread import (
     get_pair_spec,
 )
 from app.integrations.market_data.base import BookTicker
+from app.integrations.market_data.composite_book import composite_orderbook_service
 from app.models.entities import SignalDirection
 from app.services.market_data import MarketSnapshot, market_data_service
+from app.signals.microstructure.features import calculate_obi_l5
 from app.signals.spread_engine import (
     SPREAD_ENGINE_VERSION,
     SpreadDecision,
@@ -106,7 +108,7 @@ class SignalIntelligenceService:
                 market_snapshot=None,
                 features=None,
                 decision=None,
-                reason=f'Unsupported High/Low Spread pair: {raw_str}.',
+                reason=f'Unsupported High Low pair: {raw_str}. Supported: {", ".join(SUPPORTED_SPREAD_PAIRS.keys())}.',
                 service_available=False,
             )
 
@@ -233,17 +235,26 @@ class SignalIntelligenceService:
             ]
 
         try:
+            bn_depth = binance_ms.depth if (binance_ms and getattr(binance_ms, 'depth_is_fresh', True)) else None
+            bn_obi_val = calculate_obi_l5(bn_depth, bn_book) if bn_book is not None else None
+            comp_snap = composite_orderbook_service.get_snapshot(
+                game_market,
+                binance_spot_mid=(bn_book.mid_price if bn_book is not None else None),
+                binance_spot_obi=bn_obi_val,
+                max_age_seconds=max(3.5, max_age),
+            )
             features = build_spread_features(
                 game_market,
                 detrade_book=dt_book,
                 detrade_ticks=dt_ticks,
                 detrade_bars=dt_bars,
                 binance_book=bn_book,
-                binance_depth=(binance_ms.depth if (binance_ms and getattr(binance_ms, 'depth_is_fresh', True)) else None),
+                binance_depth=bn_depth,
                 binance_ticks=bn_ticks,
                 binance_bars=bn_bars,
                 binance_books=binance_books,
                 binance_candles=candles,
+                composite_book=comp_snap,
                 now=datetime.now(timezone.utc),
             )
         except Exception as exc:
@@ -314,6 +325,16 @@ class SignalIntelligenceService:
             'relative_lead_bps': features.relative_lead_bps,
             'basis_dislocation_bps': features.basis_dislocation_bps,
             'obi_l5': features.obi_l5,
+            'composite_obi': features.composite_obi,
+            'futures_lead_bps': features.futures_lead_bps,
+            'venue_agreement': features.venue_agreement,
+            'fresh_venue_count': features.fresh_venue_count,
+            'total_venue_count': features.total_venue_count,
+            'fresh_venues': list(comp_snap.fresh_venues) if comp_snap else [],
+            'armed_direction': decision.armed_direction,
+            'armed_reason': decision.armed_reason,
+            'armed_delay_seconds': decision.armed_delay_seconds,
+            'armed_payout_pct': decision.armed_payout_pct,
             'tfi_5s': features.tfi_5s,
             'tfi_2s': features.tfi_2s,
             'dual_feed_synced': bool(dt_book is not None and bn_book is not None),
@@ -365,17 +386,26 @@ class SignalIntelligenceService:
                     reference_time=None,
                 )
                 candles = await market_data_service.get_cached_candles(spec.binance_symbol)
+                bn_depth = bn_ms.depth if (bn_ms and getattr(bn_ms, 'depth_is_fresh', True)) else None
+                bn_obi_val = calculate_obi_l5(bn_depth, bn_book) if bn_book is not None else None
+                comp_snap = composite_orderbook_service.get_snapshot(
+                    pair_key,
+                    binance_spot_mid=(bn_book.mid_price if bn_book is not None else None),
+                    binance_spot_obi=bn_obi_val,
+                    max_age_seconds=max(3.5, max_age),
+                )
                 feats = build_spread_features(
                     pair_key,
                     detrade_book=dt_book,
                     detrade_ticks=list(dt_ms.recent_ticks) if dt_ms else [],
                     detrade_bars=list(dt_ms.bars_5s) if dt_ms else [],
                     binance_book=bn_book,
-                    binance_depth=(bn_ms.depth if (bn_ms and getattr(bn_ms, 'depth_is_fresh', True)) else None),
+                    binance_depth=bn_depth,
                     binance_ticks=list(bn_ms.recent_ticks) if bn_ms else [],
                     binance_bars=list(bn_ms.bars_5s) if bn_ms else [],
                     binance_books=bn_books,
                     binance_candles=candles,
+                    composite_book=comp_snap,
                     now=now_utc,
                 )
                 dec = evaluate_spread_signal(

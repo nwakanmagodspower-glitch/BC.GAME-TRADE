@@ -43,27 +43,27 @@ async def test_signal_intelligence_scans_supported_spread_pairs_and_coalesces(mo
     now = datetime.now(timezone.utc)
     service = SignalIntelligenceService()
 
-    dt_book = BookTicker('XRP-USD', 2.4500, 1000.0, 2.4500, 1000.0, now, 'DETRADE_INDEX')
+    dt_book = BookTicker('SOL-USD', 68.5000, 1000.0, 68.5000, 1000.0, now, 'DETRADE_INDEX')
     dt_ticks = [
-        MarketTick('XRP-USD', 2.4496, 10.0, now - timedelta(seconds=4), 'DETRADE_INDEX', False),
-        MarketTick('XRP-USD', 2.4500, 10.0, now, 'DETRADE_INDEX', False),
+        MarketTick('SOL-USD', 68.4990, 10.0, now - timedelta(seconds=4), 'DETRADE_INDEX', False),
+        MarketTick('SOL-USD', 68.5000, 10.0, now, 'DETRADE_INDEX', False),
     ]
-    dt_bars = _make_bars(2.4496, 0.00005)
+    dt_bars = _make_bars(68.4950, 0.0008)
     dt_snap = SimpleNamespace(is_fresh=True, book_ticker=dt_book, recent_ticks=dt_ticks, bars_5s=dt_bars)
 
-    bn_book = BookTicker('XRPUSDT', 2.4508, 5000.0, 2.4509, 1000.0, now, 'BINANCE_SPOT')
+    bn_book = BookTicker('SOLUSDT', 68.5090, 5000.0, 68.5100, 1000.0, now, 'BINANCE_SPOT')
     bn_depth = DepthSnapshot(
-        symbol='XRPUSDT',
-        bids=(DepthLevel(2.4508, 6000.0), DepthLevel(2.4507, 4000.0)),
-        asks=(DepthLevel(2.4509, 1200.0), DepthLevel(2.4510, 1000.0)),
+        symbol='SOLUSDT',
+        bids=(DepthLevel(68.5090, 6000.0), DepthLevel(68.5060, 4000.0)),
+        asks=(DepthLevel(68.5100, 1200.0), DepthLevel(68.5130, 1000.0)),
         event_time=now,
         provider='BINANCE_SPOT',
     )
     bn_ticks = [
-        MarketTick('XRPUSDT', 2.4502, 100.0, now - timedelta(seconds=16), 'BINANCE_SPOT', False),
-        MarketTick('XRPUSDT', 2.4503, 120.0, now - timedelta(seconds=5), 'BINANCE_SPOT', False),
-        MarketTick('XRPUSDT', 2.4504, 150.0, now - timedelta(seconds=3), 'BINANCE_SPOT', False),
-        MarketTick('XRPUSDT', 2.4509, 250.0, now - timedelta(milliseconds=300), 'BINANCE_SPOT', False),
+        MarketTick('SOLUSDT', 68.5010, 100.0, now - timedelta(seconds=16), 'BINANCE_SPOT', False),
+        MarketTick('SOLUSDT', 68.5020, 120.0, now - timedelta(seconds=5), 'BINANCE_SPOT', False),
+        MarketTick('SOLUSDT', 68.5030, 150.0, now - timedelta(seconds=3), 'BINANCE_SPOT', False),
+        MarketTick('SOLUSDT', 68.5100, 250.0, now - timedelta(milliseconds=300), 'BINANCE_SPOT', False),
     ]
     bn_snap = SimpleNamespace(
         is_fresh=True,
@@ -88,17 +88,17 @@ async def test_signal_intelligence_scans_supported_spread_pairs_and_coalesces(mo
     monkeypatch.setattr(signal_intelligence.market_data_service.cache, 'get_snapshot', get_spot)
     monkeypatch.setattr(signal_intelligence.market_data_service, 'get_cached_candles', get_candles)
 
-    result = await service.scan('XRP/USD')
+    result = await service.scan('SOL/USD')
     assert result.service_available is True
-    assert result.game_market == 'XRP/USD'
-    assert result.market == 'XRPUSDT'
+    assert result.game_market == 'SOL/USD'
+    assert result.market == 'SOLUSDT'
     assert result.direction == SignalDirection.UP
     assert result.delay_seconds in {15, 30}
-    assert result.spread_value is not None and result.spread_value > 0
-    assert result.target_price == pytest.approx(result.reference_price + result.spread_value)
+    assert result.spread_value == 0.0
+    assert result.target_price == pytest.approx(result.reference_price)
 
     # Immediate repeat scan hits coalescing cache
-    second = await service.scan('XRPUSDT')
+    second = await service.scan('SOLUSDT')
     assert second is result
     assert service.operational_status()['coalesced_cache_hits'] == 1
 

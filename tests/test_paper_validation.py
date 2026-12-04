@@ -20,7 +20,7 @@ class DummyDB:
         return ScalarResult(self.signals)
 
 
-def signal(status, *, version='SPREAD_BREAKOUT_V1', entry_delay=0.5, settled=True):
+def signal(status, *, version='HIGH_LOW_V1', entry_delay=0.5, settled=True):
     now = datetime.now(timezone.utc)
     entry = now - timedelta(seconds=35)
     expiry = entry + timedelta(seconds=30)
@@ -29,7 +29,7 @@ def signal(status, *, version='SPREAD_BREAKOUT_V1', entry_delay=0.5, settled=Tru
         meta['settled_at'] = (expiry + timedelta(seconds=1)).isoformat()
     return Signal(
         market='BTC/USD',
-        product='BC_HIGH_LOW_SPREAD',
+        product='BC_HIGH_LOW',
         direction=SignalDirection.UP,
         status=status,
         strategy_version=version,
@@ -70,10 +70,10 @@ def test_diagnostic_external_references_settle_passably():
     }
     expired_signal = Signal(
         market='BTC/USD',
-        product='BC_HIGH_LOW_SPREAD',
+        product='BC_HIGH_LOW',
         direction=SignalDirection.UP,
         status=SignalStatus.EXPIRED,
-        strategy_version='SPREAD_BREAKOUT_V1',
+        strategy_version='HIGH_LOW_V1',
         entry_at=entry,
         expiry_at=expiry,
         reference_entry_price=100.0,

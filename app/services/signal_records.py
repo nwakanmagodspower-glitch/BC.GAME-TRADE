@@ -25,7 +25,7 @@ class SignalRecordService:
             raise ValueError('Unavailable market/service states cannot be persisted as strategy signals.')
         game_market = normalize_game_market(result.game_market, default='')
         if game_market not in SUPPORTED_SPREAD_PAIRS:
-            raise ValueError(f'Unsupported High/Low Spread market cannot be persisted: {result.game_market}')
+            raise ValueError(f'Unsupported High Low market cannot be persisted: {result.game_market}')
 
         is_trade = result.direction in {SignalDirection.UP, SignalDirection.DOWN}
         status = SignalStatus.ACTIVE if is_trade else SignalStatus.NO_TRADE

@@ -29,12 +29,13 @@ def test_spread_subscriptions_and_ping_are_zlib_wrapped():
     subs = observer._spread_subscription_messages(credentials)
     cmds = [m['cmd'] for m in subs]
     assert 'subscribe' in cmds
-    assert '/binarySpreadOrder/odds/change/subscribe' in cmds
+    assert '/binaryOrder/odds/change/subscribe' in cmds
     assert '/binaryOrder/upDownRatio/subscribe' in cmds
-    assert '/kline/XRP-USD/ticker/subscribe' in cmds
+    assert '/kline/SOL-USD/ticker/subscribe' in cmds
     assert '/kline/BTC-USD/ticker/subscribe' in cmds
-    # Ensure legacy Up/Down 5s contest route is NOT subscribed
+    # Ensure legacy Up/Down 5s contest and Spread type=3 routes are NOT subscribed
     assert not any('/contest/' in c for c in cmds)
+    assert '/binarySpreadOrder/odds/change/subscribe' not in cmds
 
     for msg in (*subs, observer._authenticated_message(credentials, 'ping')):
         encoded = observer._encode_message(msg)
@@ -69,32 +70,33 @@ def test_frame_decoder_accepts_plain_json_and_raw_deflate():
 async def test_consume_spread_odds_change_and_kline_ticks():
     observer = DeTradeObserver(FakeProvider())
     odds_frame = {
-        'cmd': '/binarySpreadOrder/odds/change',
+        'cmd': '/binaryOrder/odds/change',
         'resp': {
             'id': 77,
-            'symbol': 'XRP/USD',
+            'symbol': 'SOL/USD',
+            'type': 1,
             'time': 30,
-            'spread': 0.00005,
-            'highOdds': 118,
-            'lowOdds': 118,
-            'status': 1,
+            'spread': '0',
+            'highOdds': 82,
+            'lowOdds': 82,
+            'status': True,
         },
     }
     assert await observer._consume(odds_frame) is True
-    opts = spread_odds_registry.get_options_for_pair('XRP/USD')
+    opts = spread_odds_registry.get_options_for_pair('SOL/USD')
     opt_30 = next(o for o in opts if o.delay_seconds == 30)
-    assert opt_30.spread == pytest.approx(0.00005)
-    assert opt_30.high_odds_pct == 118.0
+    assert opt_30.spread == 0.0
+    assert opt_30.high_odds_pct == 82.0
     assert opt_30.source == 'LIVE_WS'
 
     kline_frame = {
-        'cmd': '/kline/XRP-USD/ticker',
-        'resp': {'s': 'XRP-USD', 'p': '0.96521', 'c': '0.012', 't': 1796122005000},
+        'cmd': '/kline/SOL-USD/ticker',
+        'resp': {'s': 'SOL-USD', 'p': '68.4251', 'c': '0.012', 't': 1796122005000},
     }
     assert await observer._consume(kline_frame) is True
-    snap = observer.get_index_snapshot('XRP/USD')
+    snap = observer.get_index_snapshot('SOL/USD')
     assert snap is not None
-    assert snap.book_ticker.mid_price == pytest.approx(0.96521)
+    assert snap.book_ticker.mid_price == pytest.approx(68.4251)
     assert snap.book_ticker.event_time == snap.recent_ticks[-1].event_time
     assert len(snap.bars_5s) >= 1
 
@@ -132,24 +134,38 @@ async def test_ingest_kline_tick_deduplicates_overlapping_rest_timestamps():
     assert len(observer._recent_ticks['BTC-USD']) == 2
 
 
-def test_symbol_status_ignores_session_order_status_false_and_keeps_btc_online():
+def test_symbol_status_tracks_real_market_closed_and_allow_trade_time():
+    from datetime import datetime, timedelta, timezone
     from app.integrations.detrade_spread import SpreadOddsRegistry
 
     reg = SpreadOddsRegistry()
-    # DeTrade returns onlineStatus=True, orderStatus=False for unauthenticated / no-open-order sessions
-    reg.update_symbol_status({'symbol': 'BTC/USD', 'onlineStatus': True, 'orderStatus': False})
-    assert reg.is_pair_online('BTC/USD') is True
-    assert len(reg.get_options_for_pair('BTC/USD')) >= 1
+    now = datetime(2026, 12, 4, 21, 0, 0, tzinfo=timezone.utc)
+    reopen_future = now + timedelta(hours=3)
+    future_ms = int(reopen_future.timestamp() * 1000)
 
-    # Explicit market suspension still marks pair offline until active odds arrive
-    reg.update_symbol_status({'symbol': 'BTC/USD', 'onlineStatus': False, 'orderStatus': False})
-    assert reg.is_pair_online('BTC/USD') is False
-    assert reg.get_options_for_pair('BTC/USD') == []
+    # Real BC.GAME lock: onlineStatus=True, orderStatus=False, future allowTradeTime
+    reg.update_symbol_status({
+        'symbol': 'BTC/USD',
+        'onlineStatus': True,
+        'orderStatus': False,
+        'allowTradeTime': future_ms,
+    })
+    assert reg.is_pair_online('BTC/USD', now=now) is False
+    closed_msg = reg.format_closed_reason('BTC/USD', tz_offset_hours=1, tz_label='WAT', now=now)
+    assert '01:00 WAT' in closed_msg and '00:00 UTC' in closed_msg and '3h 00m' in closed_msg
 
-    # Receiving active status=1 odds re-marks the pair online automatically
+    # Cached odds response with legacy placeholder spread='10' does NOT unlock a closed market,
+    # and zeroes out the legacy spread column on type=1 Classic High Low contracts.
     assert reg.update_odds_item(
-        {'symbol': 'BTC/USD', 'time': 30, 'spread': 5.5, 'highOdds': 115, 'lowOdds': 115, 'status': 1},
-        source='LIVE_WS',
+        {'symbol': 'BTC/USD', 'type': 1, 'time': 30, 'spread': '10', 'highOdds': 85, 'lowOdds': 85, 'status': True},
+        source='LIVE_REST',
     ) is True
-    assert reg.is_pair_online('BTC/USD') is True
-    assert len(reg.get_options_for_pair('BTC/USD')) >= 1
+    assert reg.is_pair_online('BTC/USD', now=now) is False
+    cached_opts = reg.get_options_for_pair('BTC/USD', include_closed=True)
+    assert next(o for o in cached_opts if o.delay_seconds == 30).spread == 0.0
+
+    # Once reopen timestamp passes (or orderStatus flips True), BTC reopens automatically
+    assert reg.is_pair_online('BTC/USD', now=reopen_future + timedelta(seconds=1)) is True
+    reg.update_symbol_status({'symbol': 'BTC/USD', 'onlineStatus': True, 'orderStatus': True, 'allowTradeTime': None})
+    assert reg.is_pair_online('BTC/USD', now=now) is True
+    assert len(reg.get_options_for_pair('BTC/USD')) >= 2

@@ -116,15 +116,18 @@ async def test_user_pair_selection_persists_and_routes_scans_to_selected_pair(mo
 
     try:
         svc = UserSignalService(db)
-        locked = svc.set_user_pair(user, 'XRP/USD')
-        assert locked == 'XRP/USD'
-        assert svc.get_user_pair(user) == 'XRP/USD'
+        locked = svc.set_user_pair(user, 'SOL/USD')
+        assert locked == 'SOL/USD'
+        assert svc.get_user_pair(user) == 'SOL/USD'
 
         res = await svc.request_scan(user.id)
         assert res.available is True
-        assert scanned_pairs == ['XRP/USD']
-        assert res.signal.market == 'XRP/USD'
+        assert scanned_pairs == ['SOL/USD']
+        assert res.signal.market == 'SOL/USD'
 
+        # Low-payout pairs (XRP, DOGE, ETH) are strictly rejected on Classic High Low
+        with pytest.raises(ValueError):
+            svc.set_user_pair(user, 'XRP/USD')
         with pytest.raises(ValueError):
             svc.set_user_pair(user, 'ETH/USD')
     finally:

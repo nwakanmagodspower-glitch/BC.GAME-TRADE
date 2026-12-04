@@ -225,18 +225,18 @@ async def approve_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f'• Telegram ID: {user.telegram_user_id}\n'
         f'• Username: @{user.telegram_username or "None"}\n'
         f'• Status: APPROVED\n\n'
-        f'The user now has full access to High/Low Spread signals.'
+        f'The user now has full access to Classic High Low (Zero Spread) signals.'
     )
     try:
         from app.bot.handlers import _approved_menu
         await context.bot.send_message(
             user.telegram_user_id,
             '🎉 VIP ACCESS APPROVED!\n\n'
-            'Your BCGAME High/Low Spread AI terminal has been activated.\n\n'
+            'Your BCGAME Classic High Low (Zero Spread) AI terminal has been activated.\n\n'
             '🚀 How to start:\n'
-            '1️⃣ Open BC.GAME High/Low Spread (https://bc.game/trading/spread).\n'
-            '2️⃣ Default coin is BTC/USD — or tap 🪙 Switch Pair for XRP/USD (Tightest Spread Edge), SOL/USD, or DOGE/USD.\n'
-            '3️⃣ Tap ⚡ Scan Spread Signal below, select the exact Timer (15s or 30s), and tap UP or DOWN!',
+            '1️⃣ Open BC.GAME High Low (https://bc.game/trading).\n'
+            '2️⃣ Default coin is BTC/USD (30s +85%, 2m +80%) — or tap 🪙 Switch Pair for SOL/USD (15s +85%, 30s +80%).\n'
+            '3️⃣ Tap ⚡ Scan High Low below, wait for 👀 GET READY → 🟢 ENTER, select the Timer, and tap UP or DOWN!',
             reply_markup=_approved_menu(),
         )
     except Exception:

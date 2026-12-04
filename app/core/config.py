@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     bcgame_registration_url_starter: str | None = None
     bcgame_registration_url_vip: str | None = None
     bcgame_deposit_url: str | None = None
-    bcgame_spread_url: str = 'https://bc.game/trading/spread'
+    bcgame_spread_url: str = 'https://bc.game/trading'
     support_url: str | None = None
     welcome_video_file_id: str | None = None
     welcome_video_url: str | None = None
@@ -41,9 +41,12 @@ class Settings(BaseSettings):
     game_market: str = 'BTC/USD'
     analysis_pair: str = 'BTCUSDT'
     default_pair: str = 'BTCUSDT'
-    default_product: str = 'BC_HIGH_LOW_SPREAD'
+    default_product: str = 'BC_HIGH_LOW'
     default_expiry_seconds: int = 30
-    strategy_version: str = 'SPREAD_BREAKOUT_V1'
+    strategy_version: str = 'HIGH_LOW_V1'
+    detrade_game_type: int = 1
+    composite_feeds_enabled: bool = True
+    high_low_min_payout_pct: float = 75.0
 
     detrade_ws_enabled: bool = False
     detrade_ws_url: str = 'wss://websocket.detrade.com/ws'
@@ -62,11 +65,11 @@ class Settings(BaseSettings):
     detrade_reconnect_max_seconds: float = 30.0
     detrade_max_frame_bytes: int = 1_000_000
 
-    # High Low Spread Anti-Chase Order-Book & Exhaustion Reversal thresholds
+    # Classic High Low (Zero Spread) Multi-Exchange Order-Book & Exhaustion Reversal thresholds
     signal_min_score: int = 4
     signal_min_margin: int = 2
     spread_min_move_ratio: float = 1.20
-    signal_watch_max_seconds: float = 10.0
+    signal_watch_max_seconds: float = 18.0
     signal_watch_poll_seconds: float = 0.5
     display_timezone_offset_hours: int = 1
     display_timezone_label: str = 'WAT'

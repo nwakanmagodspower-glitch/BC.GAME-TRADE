@@ -45,12 +45,12 @@ def validate_settings(settings: Settings) -> StartupCheck:
 
     if settings.game_market.upper() not in SUPPORTED_SPREAD_PAIRS:
         errors.append(f'GAME_MARKET must be one of {sorted(SUPPORTED_SPREAD_PAIRS.keys())}')
-    if settings.default_product.upper() != 'BC_HIGH_LOW_SPREAD':
-        errors.append('DEFAULT_PRODUCT must be BC_HIGH_LOW_SPREAD')
-    if settings.default_expiry_seconds not in {15, 30, 60}:
-        errors.append('DEFAULT_EXPIRY_SECONDS must be 15, 30, or 60 for High Low Spread')
-    if settings.strategy_version != 'SPREAD_BREAKOUT_V1':
-        errors.append('STRATEGY_VERSION must be SPREAD_BREAKOUT_V1')
+    if settings.default_product.upper() != 'BC_HIGH_LOW':
+        errors.append('DEFAULT_PRODUCT must be BC_HIGH_LOW')
+    if settings.default_expiry_seconds not in {15, 30, 60, 120}:
+        errors.append('DEFAULT_EXPIRY_SECONDS must be 15, 30, 60, or 120 for High Low')
+    if settings.strategy_version != 'HIGH_LOW_V1':
+        errors.append('STRATEGY_VERSION must be HIGH_LOW_V1')
     if not (2 <= settings.signal_min_score <= 10) or not (1 <= settings.signal_min_margin <= 10):
         errors.append('SIGNAL_MIN_SCORE must be between 2 and 10 and SIGNAL_MIN_MARGIN between 1 and 10')
     if settings.spread_min_move_ratio <= 0:
@@ -163,8 +163,8 @@ def validate_settings(settings: Settings) -> StartupCheck:
             errors.append('BCGAME_DEPOSIT_URL must be a valid HTTPS URL when provided')
         if not _valid_https_url(settings.bcgame_spread_url):
             errors.append('Production requires a valid HTTPS BCGAME_SPREAD_URL')
-        elif urlparse(settings.bcgame_spread_url).hostname != 'bc.game' or urlparse(settings.bcgame_spread_url).path.rstrip('/') != '/trading/spread':
-            errors.append('BCGAME_SPREAD_URL must target https://bc.game/trading/spread')
+        elif urlparse(settings.bcgame_spread_url).hostname != 'bc.game' or urlparse(settings.bcgame_spread_url).path.rstrip('/') != '/trading':
+            errors.append('BCGAME_SPREAD_URL must target https://bc.game/trading')
         if settings.support_url and not _valid_https_url(settings.support_url):
             errors.append('SUPPORT_URL must be a valid HTTPS URL when provided')
         if len(settings.telegram_webhook_secret or '') < 16:

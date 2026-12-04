@@ -197,6 +197,9 @@ async def test_lead_funnel_scheduler_sends_reminders(monkeypatch):
 # ==========================================
 
 def test_spread_protection_and_chop_filters_format_cleanly():
+    from app.integrations.detrade_spread import SpreadContractOption
+
+    # 1. Explicit legacy spread > 0 protection still formats cleanly
     tight_vol_features = SpreadFeatures(
         game_market='BTC/USD',
         binance_symbol='BTCUSDT',
@@ -214,11 +217,12 @@ def test_spread_protection_and_chop_filters_format_cleanly():
         fractal_efficiency=0.7,
         ema_trend='BULLISH',
         realized_15s_move=2.0,
-        realized_30s_move=3.0,   # < 1.15x BTC 30s spread (7.0)
+        realized_30s_move=3.0,   # < 1.20x BTC 30s spread (7.0)
         realized_60s_move=4.0,
         crowd_up_ratio=0.52,
     )
-    spread_decision = evaluate_spread_signal(tight_vol_features)
+    legacy_opts = [SpreadContractOption('BTC/USD', 30, 7.0, 115.0, 115.0)]
+    spread_decision = evaluate_spread_signal(tight_vol_features, options=legacy_opts)
     assert spread_decision.direction == SignalDirection.NO_TRADE
     assert spread_decision.quality == 'SPREAD_TOO_WIDE'
 
@@ -233,15 +237,23 @@ def test_spread_protection_and_chop_filters_format_cleanly():
     )
     formatted_spread = signal_views.format_signal(spread_sig)
     assert '⚪ NO TRADE — Spread Protection Active' in formatted_spread
-    assert '🎯 Action: 🛡️ Skip & tap Scan again in ~10s' in formatted_spread
+    assert '🎯 Action: 🛡️ Skip & tap Scan Again in ~10s' in formatted_spread
+
+    # 2. Classic High Low (zero spread) blocks frozen DEAD_FLAT ticks
+    flat_features = SpreadFeatures(
+        **{**tight_vol_features.to_dict(), 'realized_15s_move': 0.5, 'realized_30s_move': 0.5, 'realized_60s_move': 0.5, 'range_30s_bps': 0.10, 'range_60s_bps': 0.10}
+    )
+    flat_dec = evaluate_spread_signal(flat_features)
+    assert flat_dec.direction == SignalDirection.NO_TRADE
+    assert flat_dec.quality == 'DEAD_FLAT'
 
     chop_features = SpreadFeatures(
-        game_market='XRP/USD',
-        binance_symbol='XRPUSDT',
-        entry_price=2.4500,
-        binance_mid=2.4500,
-        binance_microprice=2.4500,
-        detrade_price=2.4500,
+        game_market='SOL/USD',
+        binance_symbol='SOLUSDT',
+        entry_price=68.5000,
+        binance_mid=68.5000,
+        binance_microprice=68.5000,
+        detrade_price=68.5000,
         relative_lead_bps=0.02,
         obi_l5=0.01,
         tfi_5s=-0.02,
@@ -251,9 +263,9 @@ def test_spread_protection_and_chop_filters_format_cleanly():
         delta_30s_bps=0.02,
         fractal_efficiency=0.18,
         ema_trend='NEUTRAL',
-        realized_15s_move=0.0012,
-        realized_30s_move=0.0020,
-        realized_60s_move=0.0030,
+        realized_15s_move=0.020,
+        realized_30s_move=0.032,
+        realized_60s_move=0.048,
         crowd_up_ratio=0.50,
     )
     chop_decision = evaluate_spread_signal(chop_features)
@@ -261,7 +273,7 @@ def test_spread_protection_and_chop_filters_format_cleanly():
     assert chop_decision.quality == 'HOLD / CHOP DETECTED'
 
     chop_sig = Signal(
-        market='XRP/USD',
+        market='SOL/USD',
         direction=SignalDirection.NO_TRADE,
         status=SignalStatus.NO_TRADE,
         status_reason=chop_decision.reason,

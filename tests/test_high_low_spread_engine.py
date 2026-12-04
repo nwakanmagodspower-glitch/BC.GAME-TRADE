@@ -19,52 +19,60 @@ from app.signals.spread_engine import SpreadFeatures, evaluate_spread_signal
 def test_spread_odds_registry_updates_live_spread_and_filters_sub_15s_options():
     reg = SpreadOddsRegistry()
     # 5s option should be filtered out from bot recommendations due to Telegram->BC.Game switching latency
-    reg.update_odds_item({'symbol': 'XRP-USD', 'delaySeconds': 5, 'spread': 0.0001, 'highOdds': 0.85, 'lowOdds': 0.85, 'status': 1})
-    reg.update_odds_item({'symbol': 'XRP-USD', 'delaySeconds': 15, 'spread': 0.00012, 'highOdds': 0.94, 'lowOdds': 0.94, 'status': 1})
-    reg.update_odds_item({'symbol': 'XRP-USD', 'delaySeconds': 30, 'spread': 0.00022, 'highOdds': 1.15, 'lowOdds': 1.15, 'status': 1})
+    reg.update_odds_item({'symbol': 'SOL-USD', 'type': 1, 'delaySeconds': 5, 'spread': '0', 'highOdds': 85, 'lowOdds': 85, 'status': 1})
+    reg.update_odds_item({'symbol': 'SOL-USD', 'type': 1, 'delaySeconds': 15, 'spread': '0', 'highOdds': 86, 'lowOdds': 86, 'status': 1})
+    reg.update_odds_item({'symbol': 'SOL-USD', 'type': 1, 'delaySeconds': 30, 'spread': '0', 'highOdds': 82, 'lowOdds': 82, 'status': 1})
+    # Unsupported low-payout altcoin XRP/USD is ignored
+    assert reg.update_odds_item({'symbol': 'XRP-USD', 'type': 1, 'delaySeconds': 30, 'highOdds': 50, 'lowOdds': 50, 'status': 1}) is False
 
-    opts = reg.get_options_for_pair('XRP/USD')
+    opts = reg.get_options_for_pair('SOL/USD')
     delays = [o.delay_seconds for o in opts]
     assert 5 not in delays
     assert delays == [15, 30]
-    assert opts[0].spread == pytest.approx(0.00012)
-    assert opts[0].high_odds_pct == pytest.approx(94.0)
-    assert opts[1].high_odds_pct == pytest.approx(115.0)
+    assert opts[0].spread == 0.0
+    assert opts[0].high_odds_pct == pytest.approx(86.0)
+    assert opts[1].high_odds_pct == pytest.approx(82.0)
 
     # Market suspension sets pair closed
-    reg.update_symbol_status({'symbol': 'XRP-USD', 'status': 0})
-    assert reg.get_options_for_pair('XRP/USD') == []
+    reg.update_symbol_status({'symbol': 'SOL-USD', 'status': 0})
+    assert reg.get_options_for_pair('SOL/USD') == []
 
 
 def test_evaluate_spread_signal_detects_binance_lead_breakout_up_and_selects_optimal_timer():
     features = SpreadFeatures(
-        game_market='XRP/USD',
-        binance_symbol='XRPUSDT',
-        entry_price=2.4500,
-        binance_mid=2.4505,
-        binance_microprice=2.4506,
-        detrade_price=2.4500,
-        relative_lead_bps=1.15,   # +3 bull
-        obi_l5=0.31,              # +2 bull
-        tfi_5s=0.42,              # +2 bull
-        delta_2s_bps=0.90,
-        delta_5s_bps=1.60,        # +2 bull
-        delta_15s_bps=2.20,
-        delta_30s_bps=2.80,       # +2 bull
-        fractal_efficiency=0.68,  # +1 bull
-        ema_trend='BULLISH',      # +1 bull
-        realized_15s_move=0.00045,  # 4.5x 0.0001 spread
-        realized_30s_move=0.00060,  # 3.0x 0.0002 spread
-        realized_60s_move=0.00080,
+        game_market='SOL/USD',
+        binance_symbol='SOLUSDT',
+        entry_price=68.5000,
+        binance_mid=68.5120,
+        binance_microprice=68.5140,
+        detrade_price=68.5000,
+        relative_lead_bps=1.15,
+        obi_l5=0.48,
+        tfi_5s=0.45,
+        tfi_2s=0.35,
+        delta_2s_bps=0.40,
+        delta_5s_bps=1.10,
+        delta_15s_bps=1.80,
+        delta_30s_bps=2.10,
+        fractal_efficiency=0.68,
+        ema_trend='BULLISH',
+        realized_15s_move=0.025,
+        realized_30s_move=0.045,
+        realized_60s_move=0.065,
         crowd_up_ratio=0.54,
+        range_15s_bps=3.2,
+        range_30s_bps=4.8,
+        range_60s_bps=6.5,
     )
     decision = evaluate_spread_signal(features)
     assert decision.direction == SignalDirection.UP
     assert decision.quality == 'STRONG'
     assert decision.selected_option is not None
     assert decision.selected_option.delay_seconds in {15, 30}
-    assert decision.target_price == pytest.approx(2.4500 + decision.selected_option.spread)
-    assert decision.confidence_pct >= 88
+    assert decision.selected_option.spread == 0.0
+    assert decision.target_price == pytest.approx(68.5000)
+    # Honest calibrated win probability range (never inflated 92%-96%)
+    assert 56 <= decision.confidence_pct <= 78
 
 
 def test_evaluate_spread_signal_catches_overextended_spike_exhaustion_reversal_down():
@@ -130,7 +138,7 @@ async def test_pair_select_callback_locks_user_pair(monkeypatch):
     monkeypatch.setattr(handlers, '_run_signal_scan', fake_run_scan)
     scan_query = SimpleNamespace(
         from_user=SimpleNamespace(id=321, username='trader', first_name='Trader'),
-        data='pair:scan:XRP/USD',
+        data='pair:scan:BTC/USD',
         message=SimpleNamespace(chat=SimpleNamespace()),
         answer=AsyncMock(),
         edit_message_text=AsyncMock(),
@@ -138,8 +146,8 @@ async def test_pair_select_callback_locks_user_pair(monkeypatch):
     await handlers.pair_select_callback(SimpleNamespace(callback_query=scan_query), SimpleNamespace())
     with Session() as db:
         saved = db.query(User).filter_by(telegram_user_id=321).one()
-        assert saved.preferred_pair == 'XRP/USD'
-    assert scanned == [(321, 'XRP/USD')]
+        assert saved.preferred_pair == 'BTC/USD'
+    assert scanned == [(321, 'BTC/USD')]
 
 
 @pytest.mark.asyncio
@@ -160,9 +168,10 @@ async def test_spread_status_owner_command_outputs_live_pair_matrix(monkeypatch)
     )
     await spread_status_handler.spread_status_command(update, SimpleNamespace())
     assert len(sent) == 1
-    assert 'BCGAME HIGH/LOW SPREAD STATUS' in sent[0]
+    assert 'BCGAME CLASSIC HIGH LOW STATUS' in sent[0]
+    assert 'Composite Books:' in sent[0]
     assert 'BTC/USD' in sent[0]
-    assert 'XRP/USD' in sent[0]
+    assert 'SOL/USD' in sent[0]
 
 
 def test_wick_rejection_and_absorbed_flow_prevent_buying_failed_spike():
@@ -230,7 +239,7 @@ async def test_legacy_reply_keyboard_buttons_auto_upgrade_user_menu(monkeypatch)
     )
     await handlers.text_input(upd_sig, SimpleNamespace(bot=None))
     assert len(sent_msgs) == 1
-    assert 'Menu upgraded to High/Low Spread' in sent_msgs[0][0]
+    assert 'Menu upgraded to Classic High Low' in sent_msgs[0][0]
     assert scan_called == [707]
 
     # 2. Existing user taps cached '📊 Win Stats' -> menu upgraded cleanly
@@ -241,7 +250,18 @@ async def test_legacy_reply_keyboard_buttons_auto_upgrade_user_menu(monkeypatch)
     )
     await handlers.text_input(upd_stats, SimpleNamespace(bot=None))
     assert len(sent_msgs) == 2
-    assert 'upgraded to High/Low Spread' in sent_msgs[1][0]
+    assert 'upgraded to Classic High Low' in sent_msgs[1][0]
+
+    # 2b. Existing user taps cached '⚡ Scan Spread Signal' -> seamlessly upgraded + scanned!
+    upd_old_spread = SimpleNamespace(
+        effective_user=SimpleNamespace(id=707, username='vip', first_name='VIPUser'),
+        effective_chat=DummyChat(),
+        message=SimpleNamespace(text='⚡ Scan Spread Signal', reply_text=AsyncMock()),
+    )
+    await handlers.text_input(upd_old_spread, SimpleNamespace(bot=None))
+    assert len(sent_msgs) == 3
+    assert 'Menu upgraded to Classic High Low' in sent_msgs[2][0]
+    assert scan_called == [707, 707]
 
     # 3. Duplicate tap on already-selected pair ignores Telegram 'Message is not modified'
     async def raise_not_modified(*_a, **_kw):
@@ -427,7 +447,7 @@ def test_anti_chase_blocks_buying_already_overextended_30s_pump_and_fades_on_obi
     assert dec_fade.regime_label == 'Exhaustion Reversal'
     assert dec_fade.selected_option is not None
     assert dec_fade.selected_option.delay_seconds == 30
-    assert dec_fade.entry_window_seconds == 5
+    assert dec_fade.entry_window_seconds == 8
 
 
 def test_falling_knife_blocked_and_dynamic_entry_window_scales_by_timer_and_regime():

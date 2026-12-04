@@ -1,4 +1,4 @@
-"""Read-only High Low Spread (type=3) & 500ms Composite Index observer for DeTrade / BC.Game."""
+"""Read-only Classic High Low (type=1, Zero Spread) & 500ms Composite Index observer for DeTrade / BC.Game."""
 from __future__ import annotations
 
 import asyncio
@@ -75,41 +75,41 @@ class DeTradeObserver:
         return base64.b64encode(settings.detrade_user_agent.encode('utf-8')).decode('ascii')
 
     async def refresh_spread_metadata(self, token: str | None = None) -> int:
-        """Fetch active Spread symbol online status (public) and live Spread odds (authenticated)."""
+        """Fetch active High Low (type=1) symbol open/closed status (public) & live payouts (authenticated)."""
+        game_type = int(getattr(settings, 'detrade_game_type', 1))
         headers = {
             'User-Agent': settings.detrade_user_agent,
-            'Origin': 'https://detrade.com',
-            'Referer': 'https://detrade.com/',
+            'Origin': 'https://bc.game',
+            'Referer': 'https://bc.game/',
         }
         updated_odds = 0
         try:
             async with httpx.AsyncClient(timeout=8.0, headers=headers) as client:
-                sym_resp = await client.get('https://api.detrade.com/api/transaction/symbol/list?type=3')
+                sym_resp = await client.get(f'https://api.detrade.com/api/transaction/symbol/list?type={game_type}')
                 if sym_resp.status_code == 200:
                     for item in (sym_resp.json().get('data') or []):
                         if isinstance(item, dict) and item.get('symbol'):
-                            # DeTrade's `onlineStatus` indicates market availability; `orderStatus` is a
-                            # user-session flag (false when unauthenticated or with no open order).
-                            spread_odds_registry.update_symbol_status(
-                                str(item['symbol']),
-                                bool(item.get('onlineStatus', True)),
-                                True,
-                            )
+                            # Track onlineStatus, orderStatus AND allowTradeTime so scheduled / volatility
+                            # closures ("Market Closed — opens 00:00 UTC") are surfaced accurately!
+                            spread_odds_registry.update_symbol_status(item)
                 if token:
                     auth_headers = {
                         **headers,
                         'Authorization': token,
                         'Account-Type': '1',
                     }
-                    odds_resp = await client.get(
-                        'https://api.detrade.com/api/transaction/symbol/odds/list?type=3',
-                        headers=auth_headers,
-                    )
-                    if odds_resp.status_code == 200:
-                        body = odds_resp.json()
-                        for item in (body.get('data') or []):
-                            if isinstance(item, dict) and spread_odds_registry.update_odds_item(item, source='LIVE_REST'):
-                                updated_odds += 1
+                    # Query per supported symbol (matching BC.GAME web client's exact type=1 request)
+                    for pair_key in SUPPORTED_SPREAD_PAIRS:
+                        odds_resp = await client.get(
+                            'https://api.detrade.com/api/transaction/symbol/odds/list',
+                            params={'symbol': pair_key, 'type': str(game_type)},
+                            headers=auth_headers,
+                        )
+                        if odds_resp.status_code == 200:
+                            body = odds_resp.json()
+                            for item in (body.get('data') or []):
+                                if isinstance(item, dict) and spread_odds_registry.update_odds_item(item, source='LIVE_REST'):
+                                    updated_odds += 1
         except Exception:
             pass
         return updated_odds
@@ -402,8 +402,8 @@ class DeTradeObserver:
         resp = decoded.get('resp') if 'resp' in decoded else decoded.get('data')
         handled = False
 
-        # 1. Dynamic High/Low Spread odds & spread updates
-        if cmd == '/binarySpreadOrder/odds/change':
+        # 1. Dynamic Classic High Low (type=1) odds updates
+        if cmd == '/binaryOrder/odds/change':
             items = resp if isinstance(resp, list) else ([resp] if isinstance(resp, dict) else [])
             for item in items:
                 if spread_odds_registry.update_odds_item(item, source='LIVE_WS'):
@@ -449,7 +449,7 @@ class DeTradeObserver:
                 'subscribe',
                 req=json.dumps({'subCmd': ['/kline/all/ticker']}, separators=(',', ':')),
             ),
-            self._authenticated_message(credentials, '/binarySpreadOrder/odds/change/subscribe'),
+            self._authenticated_message(credentials, '/binaryOrder/odds/change/subscribe'),
             self._authenticated_message(credentials, '/binaryOrder/upDownRatio/subscribe'),
         ]
         for spec in SUPPORTED_SPREAD_PAIRS.values():
@@ -572,11 +572,11 @@ class DeTradeObserver:
             alert_text = (
                 "⚠️ *BCGAME AI BOT — DeTrade Dual-Feed Sync Notice*\n\n"
                 "The 7-day DeTrade WebSocket token is missing or has expired.\n"
-                "The bot is currently running on fallback public REST + Binance WebSocket, "
-                "but *peak signal accuracy* (real-time 500ms DeTrade WS sync + live dynamic Spreads/Payouts) "
+                "The bot is currently running on fallback public REST + Multi-Exchange WebSockets, "
+                "but *peak signal accuracy* (real-time 500ms DeTrade WS sync + live High Low Payouts) "
                 "requires an active DeTrade token.\n\n"
                 "👉 *To restore full Dual-Feed Sync:*\n"
-                "Open `bc.game/trading/spread` and send `/set_token <token>` in this chat."
+                "Open `bc.game/trading` and send `/set_token <token>` in this chat."
             )
             url = f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage"
             async with httpx.AsyncClient(timeout=10.0) as client:

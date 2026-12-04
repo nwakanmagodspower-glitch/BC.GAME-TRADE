@@ -264,6 +264,14 @@ class MarketDataService:
                         return
                     backoff = float(settings.market_data_reconnect_seconds)
                     await self.microstructure_cache.add_book_ticker(book)
+                    try:
+                        from app.integrations.detrade_spread import BINANCE_TO_GAME_MARKET
+                        from app.integrations.market_data.composite_book import composite_orderbook_service
+                        gm = BINANCE_TO_GAME_MARKET.get(book.symbol.upper())
+                        if gm:
+                            composite_orderbook_service.record_spot_mid(gm, book.mid_price)
+                    except Exception:
+                        pass
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

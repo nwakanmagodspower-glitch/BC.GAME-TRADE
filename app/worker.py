@@ -26,7 +26,7 @@ def _critical_worker_health() -> dict[str, bool]:
         ).total_seconds() <= settings.worker_heartbeat_max_age_seconds
     elif signal_lifecycle_worker._task is not None and not signal_lifecycle_worker._task.done() and signal_lifecycle_worker.last_error is None:
         signal_cycle_fresh = True
-    if settings.detrade_use_synthetic_feed:
+    if getattr(settings, 'detrade_use_synthetic_feed', False):
         from app.integrations.detrade_observer import detrade_observer
         market_stream_ok = detrade_observer.connected and detrade_observer.last_error is None
     else:

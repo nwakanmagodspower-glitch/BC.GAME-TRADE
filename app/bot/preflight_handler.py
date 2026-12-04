@@ -7,6 +7,7 @@ from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.integrations.detrade_observer import detrade_observer
 from app.integrations.detrade_spread import get_pair_spec
+from app.integrations.market_data.composite_book import composite_orderbook_service
 from app.services.admin_ops import AdminOpsService
 from app.services.market_data import market_data_service
 from app.services.signal_intelligence import signal_intelligence_service
@@ -61,14 +62,17 @@ async def preflight_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     compute_ms = engine['last_compute_duration_ms']
     compute_text = f'{compute_ms} ms' if compute_ms is not None else 'not scanned since startup'
     dual_ws = 'FULL WS SYNC' if detrade_observer.connected else 'REST FALLBACK (/set_token recommended)'
+    comp_conn = composite_orderbook_service.status_summary().get('connected') or {}
+    comp_up = sum(1 for v in comp_conn.values() if v) + (1 if binance_ready else 0)
 
     await update.effective_chat.send_message(
-        '🎬 HIGH/LOW SPREAD PREFLIGHT\n\n'
+        '🎬 CLASSIC HIGH LOW PREFLIGHT (ZERO SPREAD)\n\n'
         f'Verdict: {"READY TO SCAN" if recording_ready else "WAIT — NOT READY"}\n'
         f'Signals: {"ON" if signals_enabled else "OFF"} • Mode: {settings.signal_mode.upper()}\n'
         f'Binance {spec.binance_symbol}: {"FRESH" if binance_ready else "WARMING UP"} • age {market_age}\n'
+        f'Multi-Exchange Feeds: {comp_up}/5 sockets active (Spot+Fut+OKX+Bybit)\n'
         f'DeTrade Index ({settings.game_market}): {"FRESH" if detrade_ready else "WARMING UP"} ({dual_ws})\n'
         f'1m Context Candles: {"READY" if candles else "OPTIONAL"}\n'
         f'Last prediction compute: {compute_text}\n\n'
-        'Instant entry is active for High/Low Spread (no round countdown waiting).'
+        'Zero-spread High Low (type=1) + Two-Stage 👀 GET READY → 🟢 ENTER alerts active.'
     )

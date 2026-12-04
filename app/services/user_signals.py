@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import time
+from typing import Awaitable, Callable
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -12,10 +13,12 @@ from app.core.config import get_settings
 from app.integrations.detrade_spread import SUPPORTED_SPREAD_PAIRS, normalize_game_market
 from app.models.entities import Signal, SignalDirection, User, UserStatus
 from app.services.admin_ops import AdminOpsService
-from app.services.signal_intelligence import signal_intelligence_service
+from app.services.signal_intelligence import IntelligenceResult, signal_intelligence_service
 from app.services.signal_records import SignalRecordService
 
 settings = get_settings()
+
+_NON_WATCHABLE_QUALITIES = frozenset({'UNAVAILABLE', 'MARKET_CLOSED', 'PAYOUT_TOO_LOW'})
 
 
 @dataclass(frozen=True)
@@ -23,10 +26,11 @@ class UserSignalResult:
     signal: Signal | None
     available: bool
     reason: str
+    was_armed: bool = False
 
 
 class UserSignalService:
-    """User-facing High Low Spread scanner with per-user pair selection and unlimited concurrent trades."""
+    """User-facing Classic High Low (Zero Spread) scanner with Two-Stage pre-alert watch & pair locking."""
 
     def __init__(self, db: Session):
         self.db = db
@@ -46,7 +50,7 @@ class UserSignalService:
     def set_user_pair(self, user: User, pair: str) -> str:
         cleaned = pair.strip().upper().replace('-', '/')
         if cleaned not in SUPPORTED_SPREAD_PAIRS:
-            raise ValueError(f'Unsupported Spread pair: {pair}')
+            raise ValueError(f'Unsupported High Low pair: {pair}')
         user.preferred_pair = cleaned
         self.db.commit()
         self.db.refresh(user)
@@ -58,6 +62,7 @@ class UserSignalService:
         pair_override: str | None = None,
         *,
         watch_seconds: float = 0.0,
+        on_armed: Callable[[IntelligenceResult, float], Awaitable[None]] | None = None,
     ) -> UserSignalResult:
         if settings.signal_mode.upper() != 'LIVE':
             return UserSignalResult(None, False, 'Signals are in PAPER validation mode and are not actionable.')
@@ -88,14 +93,35 @@ class UserSignalService:
         self.db.rollback()
 
         intelligence = await signal_intelligence_service.scan(target_pair)
+        was_armed = False
+        last_armed_key: tuple[str | None, int | None] | None = None
+
+        async def _maybe_notify_armed(cand: IntelligenceResult, rem_s: float) -> None:
+            nonlocal was_armed, last_armed_key
+            dec = cand.decision
+            if dec is None or not getattr(dec, 'armed_direction', None):
+                return
+            key = (dec.armed_direction, dec.armed_delay_seconds)
+            if key == last_armed_key:
+                return
+            was_armed = True
+            last_armed_key = key
+            if on_armed is not None:
+                try:
+                    await on_armed(cand, rem_s)
+                except Exception:
+                    pass
+
         if (
             watch_seconds > 0.0
             and intelligence.service_available
             and intelligence.direction == SignalDirection.NO_TRADE
-            and intelligence.quality != 'UNAVAILABLE'
+            and intelligence.quality not in _NON_WATCHABLE_QUALITIES
         ):
             poll_s = max(0.30, float(settings.signal_watch_poll_seconds))
-            deadline = time.monotonic() + min(15.0, float(watch_seconds))
+            capped_watch = min(25.0, float(watch_seconds))
+            deadline = time.monotonic() + capped_watch
+            await _maybe_notify_armed(intelligence, capped_watch)
             while time.monotonic() < deadline:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.05:
@@ -105,8 +131,12 @@ class UserSignalService:
                 if not candidate.service_available:
                     break
                 intelligence = candidate
-                if candidate.direction in {SignalDirection.UP, SignalDirection.DOWN} or candidate.quality == 'UNAVAILABLE':
+                if (
+                    candidate.direction in {SignalDirection.UP, SignalDirection.DOWN}
+                    or candidate.quality in _NON_WATCHABLE_QUALITIES
+                ):
                     break
+                await _maybe_notify_armed(candidate, max(0.0, deadline - time.monotonic()))
 
         if not intelligence.service_available:
             return UserSignalResult(
@@ -138,4 +168,4 @@ class UserSignalService:
             intelligence,
             requested_by_user_id=user_id,
         )
-        return UserSignalResult(signal, True, intelligence.reason)
+        return UserSignalResult(signal, True, intelligence.reason, was_armed=was_armed)

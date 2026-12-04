@@ -191,7 +191,7 @@ class Signal(Base):
     requested_by_user_id: Mapped[int | None] = mapped_column(ForeignKey('users.id'), nullable=True, index=True)
     bcgame_round_id: Mapped[int | None] = mapped_column(ForeignKey('bcgame_rounds.id'), nullable=True, index=True)
     market: Mapped[str] = mapped_column(String(40), default='BTC/USD', index=True)
-    product: Mapped[str] = mapped_column(String(60), default='BC_HIGH_LOW_SPREAD')
+    product: Mapped[str] = mapped_column(String(60), default='BC_HIGH_LOW')
     direction: Mapped[SignalDirection] = mapped_column(Enum(SignalDirection), index=True)
     status: Mapped[SignalStatus] = mapped_column(Enum(SignalStatus), index=True)
     strategy_version: Mapped[str] = mapped_column(String(80), index=True)

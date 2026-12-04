@@ -11,7 +11,7 @@ def production(**overrides) -> Settings:
         owner_telegram_id=7994329706,
         bcgame_registration_url='https://bc.game/i-reg',
         bcgame_deposit_url='https://bc.game/wallet/deposit',
-        bcgame_spread_url='https://bc.game/trading/spread',
+        bcgame_spread_url='https://bc.game/trading',
         signal_mode='LIVE',
         signals_enabled=True,
     )
@@ -27,10 +27,10 @@ def test_safe_defaults_are_valid_for_high_low_spread():
     assert settings.signals_enabled is False
     assert settings.broadcasts_enabled is False
     assert settings.channel_broadcast_enabled is False
-    assert settings.default_product == 'BC_HIGH_LOW_SPREAD'
+    assert settings.default_product == 'BC_HIGH_LOW'
     assert settings.default_expiry_seconds == 30
-    assert settings.strategy_version == 'SPREAD_BREAKOUT_V1'
-    assert settings.bcgame_spread_url == 'https://bc.game/trading/spread'
+    assert settings.strategy_version == 'HIGH_LOW_V1'
+    assert settings.bcgame_spread_url == 'https://bc.game/trading'
     assert settings.signal_user_cooldown_seconds == 0.0
 
 

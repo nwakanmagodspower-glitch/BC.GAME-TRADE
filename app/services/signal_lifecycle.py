@@ -14,7 +14,7 @@ settings = get_settings()
 
 
 class SignalLifecycleService:
-    """Internal High Low Spread signal settlement bookkeeping."""
+    """Internal Classic High Low (Zero Spread) & legacy Spread signal settlement bookkeeping."""
 
     def __init__(self, db: Session):
         self.db = db
@@ -82,15 +82,26 @@ class SignalLifecycleService:
                 signal.status_reason = (
                     f'Settled against DeTrade Composite Index ({close_price:g} vs entry {entry:g} ± {spread:g}).'
                 )
-                data = dict(signal.features_snapshot or {})
-                m_meta = dict(data.get('_market') or {})
-                m_meta['settled_at'] = current.isoformat()
-                m_meta['settlement_provider'] = 'DETRADE_INDEX'
-                data['_market'] = m_meta
-                signal.features_snapshot = data
-                self.db.commit()
-                self.db.refresh(signal)
-                return signal
+            else:
+                # Classic High Low (type=1, single-price zero spread settlement)
+                if close_price == entry:
+                    signal.status = SignalStatus.TIE
+                elif signal.direction == SignalDirection.UP:
+                    signal.status = SignalStatus.WIN if close_price > entry else SignalStatus.LOSS
+                else:
+                    signal.status = SignalStatus.WIN if close_price < entry else SignalStatus.LOSS
+                signal.status_reason = (
+                    f'Settled zero-spread against DeTrade Composite Index ({close_price:g} vs entry {entry:g}).'
+                )
+            data = dict(signal.features_snapshot or {})
+            m_meta = dict(data.get('_market') or {})
+            m_meta['settled_at'] = current.isoformat()
+            m_meta['settlement_provider'] = 'DETRADE_INDEX'
+            data['_market'] = m_meta
+            signal.features_snapshot = data
+            self.db.commit()
+            self.db.refresh(signal)
+            return signal
 
         # External Binance sample is recorded for diagnostics only, never used to claim WIN/LOSS
         ext = await market_data_service.cache.get_snapshot(spec.binance_symbol, settings.market_data_max_age_seconds)
