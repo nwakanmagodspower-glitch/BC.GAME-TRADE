@@ -69,9 +69,9 @@ def test_high_low_v1_selects_calm_btc_2m_skips_weak_1m_and_blocks_spoof_walls():
         binance_microprice=52500.0,
         detrade_price=52500.0,
         relative_lead_bps=-0.20,
-        obi_l5=-0.28,
-        tfi_5s=-0.20,
-        tfi_2s=-0.25,
+        obi_l5=-0.40,
+        tfi_5s=-0.28,
+        tfi_2s=-0.26,
         delta_2s_bps=-0.40,
         delta_5s_bps=1.2,
         delta_15s_bps=2.0,
@@ -86,7 +86,7 @@ def test_high_low_v1_selects_calm_btc_2m_skips_weak_1m_and_blocks_spoof_walls():
         range_30s_bps=8.0,
         range_60s_bps=16.0,
         range_pos_60s=0.92,
-        composite_obi=-0.32,
+        composite_obi=-0.42,
         fresh_venue_count=5,
         venue_agreement=0.80,
     )
@@ -523,16 +523,16 @@ def test_dead_flat_frozen_market_asymmetric_payout_and_confirmed_vs_strong():
         tfi_2s=0.30,
         delta_2s_bps=0.4,
         delta_5s_bps=-1.0,
-        delta_15s_bps=-5.5,
-        delta_30s_bps=-6.5,
+        delta_15s_bps=-10.0,
+        delta_30s_bps=-12.0,
         fractal_efficiency=0.5,
         ema_trend='NEUTRAL',
         realized_15s_move=15.0,
         realized_30s_move=25.0,
         realized_60s_move=40.0,
         crowd_up_ratio=45.0,
-        range_30s_bps=8.0,
-        range_60s_bps=12.0,
+        range_30s_bps=12.0,
+        range_60s_bps=14.0,
         has_live_range_sample=True,
     )
     asym_opts = [SpreadContractOption('BTC/USD', 30, 0.0, high_odds_pct=68.0, low_odds_pct=85.0)]
@@ -540,7 +540,7 @@ def test_dead_flat_frozen_market_asymmetric_payout_and_confirmed_vs_strong():
     assert dec_asym.direction == SignalDirection.NO_TRADE
     assert dec_asym.quality == 'PAYOUT_TOO_LOW'
 
-    # Baseline Mode 1B (|obi|=0.20, no extra bonuses) is CONFIRMED, not auto-inflated to STRONG
+    # Baseline Mode 1B (|obi|=0.38, tfi2=-0.22, no blowoff bonuses) is CONFIRMED, not auto-inflated to STRONG
     base_macro = SpreadFeatures(
         game_market='BTC/USD',
         binance_symbol='BTCUSDT',
@@ -549,10 +549,10 @@ def test_dead_flat_frozen_market_asymmetric_payout_and_confirmed_vs_strong():
         binance_microprice=50000.0,
         detrade_price=50000.0,
         relative_lead_bps=0.0,
-        obi_l5=-0.20,
-        tfi_5s=0.0,
-        tfi_2s=0.0,
-        delta_2s_bps=0.0,
+        obi_l5=-0.38,
+        tfi_5s=-0.10,
+        tfi_2s=-0.22,
+        delta_2s_bps=-0.10,
         delta_5s_bps=0.5,
         delta_15s_bps=1.0,
         delta_30s_bps=1.5,
@@ -815,3 +815,147 @@ def test_stuck_extreme_crowd_ratio_ignored_and_unaligned_2m_launch_blocked():
     assert dec_2m_ok.direction == SignalDirection.UP
     assert dec_2m_ok.selected_option is not None
     assert dec_2m_ok.selected_option.delay_seconds == 120
+
+
+def test_trend_awareness_never_fades_active_uptrend_and_volatility_pause():
+    btc_opts = list(BASELINE_SPREAD_OPTIONS['BTC/USD'])
+    sol_opts = list(BASELINE_SPREAD_OPTIONS['SOL/USD'])
+
+    # 1. Active volatile uptrend (15 bps typ 30s move, +18 bps rally, still rising!)
+    # Previously triggered Mode 1A/1B DOWN because stretch_30 was capped at 10 bps!
+    active_uptrend_weak_ask = SpreadFeatures(
+        game_market='BTC/USD',
+        binance_symbol='BTCUSDT',
+        entry_price=44000.0,
+        binance_mid=44000.0,
+        binance_microprice=44000.0,
+        detrade_price=44000.0,
+        relative_lead_bps=0.0,
+        obi_l5=-0.30,
+        composite_obi=-0.28,
+        fresh_venue_count=6,
+        venue_agreement=0.67,
+        composite_includes_binance=True,
+        tfi_5s=-0.10,
+        tfi_2s=-0.10,
+        delta_2s_bps=0.8,      # still rising!
+        delta_5s_bps=3.5,
+        delta_15s_bps=10.0,
+        delta_30s_bps=18.0,
+        delta_180s_bps=32.0,
+        fractal_efficiency=0.68,
+        ema_trend='BULLISH',
+        macro_1m_bias='BULLISH',
+        realized_15s_move=44.0,
+        realized_30s_move=66.0,  # 15 bps typ_30_bps
+        realized_60s_move=99.0,
+        crowd_up_ratio=50.0,
+        range_30s_bps=22.0,
+        range_60s_bps=38.0,
+        range_pos_30s=0.85,
+        range_pos_60s=0.90,
+        has_live_range_sample=True,
+    )
+    dec_no_down = evaluate_spread_signal(active_uptrend_weak_ask, options=btc_opts)
+    assert dec_no_down.direction != SignalDirection.DOWN
+    assert dec_no_down.armed_direction != 'DOWN'
+
+    # Even with bearish Mode 2 OBI flicker during a strong uptrend -> blocked (no counter-trend DOWN!)
+    counter_launch = SpreadFeatures(
+        **{
+            **active_uptrend_weak_ask.to_dict(),
+            'obi_l5': -0.52,
+            'composite_obi': -0.50,
+            'tfi_5s': -0.42,
+            'tfi_2s': -0.25,
+            'delta_5s_bps': -0.2,
+            'delta_15s_bps': -0.3,
+            'delta_30s_bps': 1.0,
+        }
+    )
+    assert evaluate_spread_signal(counter_launch, options=btc_opts).direction != SignalDirection.DOWN
+
+    # 2. Same active uptrend WITH buyers reloading -> fires UP (Trend Continuation), even at 78% of 60s range!
+    trend_cont = SpreadFeatures(
+        **{
+            **active_uptrend_weak_ask.to_dict(),
+            'obi_l5': 0.52,
+            'composite_obi': 0.50,
+            'external_obi': 0.49,
+            'external_venue_count': 5,
+            'tfi_5s': 0.42,
+            'tfi_2s': 0.28,
+            'delta_2s_bps': 0.4,
+            'delta_5s_bps': 2.0,
+            'delta_15s_bps': 6.0,
+            'delta_30s_bps': 11.0,
+            'range_pos_30s': 0.72,
+            'range_pos_60s': 0.78,
+        }
+    )
+    dec_up = evaluate_spread_signal(trend_cont, options=btc_opts)
+    assert dec_up.direction == SignalDirection.UP
+    assert dec_up.regime_label == 'Trend Continuation'
+
+    # 3. SOL reversal prefers 30s (+80%) and NEVER knife-catches on 15s (+85%)
+    sol_rev = SpreadFeatures(
+        game_market='SOL/USD',
+        binance_symbol='SOLUSDT',
+        entry_price=57.0,
+        binance_mid=57.0,
+        binance_microprice=57.0,
+        detrade_price=57.0,
+        relative_lead_bps=-0.2,
+        obi_l5=-0.46,
+        composite_obi=-0.44,
+        external_obi=-0.43,
+        external_venue_count=5,
+        composite_includes_binance=True,
+        fresh_venue_count=6,
+        venue_agreement=0.83,
+        tfi_5s=-0.30,
+        tfi_2s=-0.32,
+        delta_2s_bps=-0.6,
+        delta_5s_bps=0.5,
+        delta_15s_bps=9.0,
+        delta_30s_bps=11.0,
+        delta_180s_bps=6.0,
+        fractal_efficiency=0.40,
+        ema_trend='NEUTRAL',
+        macro_1m_bias='NEUTRAL',
+        realized_15s_move=0.015,
+        realized_30s_move=0.025,  # ~4.4 bps typ -> stretch_30 ~ 8.3 bps
+        realized_60s_move=0.04,
+        crowd_up_ratio=50.0,
+        range_15s_bps=9.0,
+        range_30s_bps=12.0,
+        range_60s_bps=14.0,
+        has_live_range_sample=True,
+    )
+    dec_sol = evaluate_spread_signal(sol_rev, options=sol_opts)
+    assert dec_sol.direction == SignalDirection.DOWN
+    assert dec_sol.selected_option is not None
+    assert dec_sol.selected_option.delay_seconds == 30
+
+    # 4. Extreme flash-crash volatility pauses safely with EXTREME_VOL card (zero spread text)
+    crash_feat = SpreadFeatures(
+        **{
+            **trend_cont.to_dict(),
+            'realized_30s_move': 150.0,  # ~34 bps typ_30_bps >= 28 bps threshold
+            'range_60s_bps': 110.0,
+        }
+    )
+    dec_crash = evaluate_spread_signal(crash_feat, options=btc_opts)
+    assert dec_crash.direction == SignalDirection.NO_TRADE
+    assert dec_crash.quality == 'EXTREME_VOL'
+    crash_sig = Signal(
+        market='BTC/USD',
+        product='BC_HIGH_LOW',
+        direction=SignalDirection.NO_TRADE,
+        status=SignalStatus.NO_TRADE,
+        strategy_version='HIGH_LOW_V1',
+        features_snapshot={'_decision': {'quality': 'EXTREME_VOL'}},
+    )
+    txt = signal_views.format_signal(crash_sig)
+    assert 'Extreme volatility right now' in txt
+    assert 'spread' not in txt.lower()

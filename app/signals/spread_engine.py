@@ -580,43 +580,102 @@ def _detect_armed_setup(
     spoof_bear: bool,
     preferred_opt: SpreadContractOption | None,
     macro_opt: SpreadContractOption | None,
+    *,
+    vol_30: float = 2.5,
+    strong_uptrend: bool = False,
+    strong_downtrend: bool = False,
 ) -> tuple[str | None, str | None, int | None, float | None]:
-    """Identify a Stage-1 'GET READY' setup that is 70%-95% formed and may trigger within 5s-18s."""
+    """Identify a Stage-1 'GET READY' setup that is 75%-95% formed and may trigger within 5s-18s.
+
+    Respects active multi-timeframe trends so we never pre-alert DOWN during a strong uptrend
+    that is still accelerating upward (or UP during an active downtrend).
+    """
     opt_std = preferred_opt
     opt_mac = macro_opt or preferred_opt
+    macro_stretch_180 = max(16.0, 2.5 * vol_30)
+    macro_rng_60 = max(9.0, 1.3 * vol_30)
+    chase_5_arm = max(1.8, 0.40 * vol_30)
 
-    # 1. Stretch / Exhaustion building (sharp >=82% of threshold so pre-alerts never cry wolf)
-    if features.delta_30s_bps >= stretch_30 * 0.82 or features.delta_15s_bps >= stretch_15 * 0.85:
-        if eff_obi <= 0.05:
-            peak = max(features.delta_15s_bps, features.delta_30s_bps)
-            o = opt_mac if features.delta_180s_bps >= 10.0 else opt_std
-            return (
-                'DOWN',
-                f'Price stretched +{peak:.1f} bps — waiting for seller depth absorption',
-                o.delay_seconds if o else None,
-                o.odds_for_direction('DOWN') if o else None,
-            )
-    if features.delta_30s_bps <= -stretch_30 * 0.82 or features.delta_15s_bps <= -stretch_15 * 0.85:
-        if eff_obi >= -0.05:
-            drop = min(features.delta_15s_bps, features.delta_30s_bps)
-            o = opt_mac if features.delta_180s_bps <= -10.0 else opt_std
-            return (
-                'UP',
-                f'Price dropped {drop:.1f} bps — waiting for buyer depth bounce',
-                o.delay_seconds if o else None,
-                o.odds_for_direction('UP') if o else None,
-            )
+    # 1. Strong order-book wall stacking cleanly with flow (prioritized & trend-respecting!)
+    if (
+        eff_obi >= 0.42
+        and not spoof_bull
+        and not strong_downtrend
+        and -max(0.25, 0.12 * vol_30) <= features.delta_5s_bps <= chase_5_arm
+        and features.tfi_5s >= 0.15
+    ):
+        return (
+            'UP',
+            f'Buyer order-book wall stacking (OBI {eff_obi:+.2f}) — waiting for confirmation',
+            opt_std.delay_seconds if opt_std else None,
+            opt_std.odds_for_direction('UP') if opt_std else None,
+        )
+    if (
+        eff_obi <= -0.42
+        and not spoof_bear
+        and not strong_uptrend
+        and -chase_5_arm <= features.delta_5s_bps <= max(0.25, 0.12 * vol_30)
+        and features.tfi_5s <= -0.15
+    ):
+        return (
+            'DOWN',
+            f'Seller order-book wall stacking (OBI {eff_obi:+.2f}) — waiting for confirmation',
+            opt_std.delay_seconds if opt_std else None,
+            opt_std.odds_for_direction('DOWN') if opt_std else None,
+        )
 
-    # 2. Calm 3m Macro Overextension approaching 60s range edge (ideal for BTC 2m / SOL 30s!)
-    if abs(features.delta_180s_bps) >= 16.0 and features.range_60s_bps >= 9.0:
-        if features.delta_180s_bps >= 16.0 and features.range_pos_60s >= 0.80 and eff_obi <= 0.05:
+    # 2. Volatility-adaptive exhaustion stretch (only when NOT fighting an accelerating strong trend)
+    if (
+        not strong_uptrend
+        and features.delta_2s_bps <= max(0.25, 0.08 * vol_30)
+        and (features.delta_30s_bps >= stretch_30 * 0.85 or features.delta_15s_bps >= stretch_15 * 0.88)
+        and eff_obi <= -0.12
+    ):
+        peak = max(features.delta_15s_bps, features.delta_30s_bps)
+        o = opt_mac if features.delta_180s_bps >= macro_stretch_180 * 0.7 else opt_std
+        return (
+            'DOWN',
+            f'Price stretched +{peak:.1f} bps — waiting for seller reversal flow',
+            o.delay_seconds if o else None,
+            o.odds_for_direction('DOWN') if o else None,
+        )
+    if (
+        not strong_downtrend
+        and features.delta_2s_bps >= -max(0.25, 0.08 * vol_30)
+        and (features.delta_30s_bps <= -stretch_30 * 0.85 or features.delta_15s_bps <= -stretch_15 * 0.88)
+        and eff_obi >= 0.12
+    ):
+        drop = min(features.delta_15s_bps, features.delta_30s_bps)
+        o = opt_mac if features.delta_180s_bps <= -macro_stretch_180 * 0.7 else opt_std
+        return (
+            'UP',
+            f'Price dropped {drop:.1f} bps — waiting for buyer reversal flow',
+            o.delay_seconds if o else None,
+            o.odds_for_direction('UP') if o else None,
+        )
+
+    # 3. Macro 3m overextension nearing 60s range edge (volatility-adaptive, never blind into strong trend)
+    if abs(features.delta_180s_bps) >= macro_stretch_180 and features.range_60s_bps >= macro_rng_60:
+        if (
+            not strong_uptrend
+            and features.delta_180s_bps >= macro_stretch_180
+            and features.range_pos_60s >= 0.82
+            and eff_obi <= 0.0
+            and features.delta_2s_bps <= 0.25
+        ):
             return (
                 'DOWN',
                 f'3m rally +{features.delta_180s_bps:.1f} bps nearing 60s high ({features.range_pos_60s*100:.0f}%)',
                 opt_mac.delay_seconds if opt_mac else None,
                 opt_mac.odds_for_direction('DOWN') if opt_mac else None,
             )
-        if features.delta_180s_bps <= -16.0 and features.range_pos_60s <= 0.20 and eff_obi >= -0.05:
+        if (
+            not strong_downtrend
+            and features.delta_180s_bps <= -macro_stretch_180
+            and features.range_pos_60s <= 0.18
+            and eff_obi >= 0.0
+            and features.delta_2s_bps >= -0.25
+        ):
             return (
                 'UP',
                 f'3m selloff {features.delta_180s_bps:.1f} bps nearing 60s low ({features.range_pos_60s*100:.0f}%)',
@@ -624,38 +683,34 @@ def _detect_armed_setup(
                 opt_mac.odds_for_direction('UP') if opt_mac else None,
             )
 
-    # 3. Volatile 60s range extreme approaching trigger
-    if features.range_60s_bps >= 10.0:
-        if features.range_pos_60s >= 0.84 and features.delta_180s_bps <= 10.0 and eff_obi <= 0.05:
+    # 4. Range-extreme approaching trigger (only in non-trending markets)
+    if features.range_60s_bps >= max(10.0, 1.5 * vol_30):
+        if (
+            not strong_uptrend
+            and features.range_pos_60s >= 0.86
+            and features.delta_180s_bps <= max(10.0, 1.2 * vol_30)
+            and eff_obi <= -0.10
+            and features.delta_2s_bps <= 0.20
+        ):
             return (
                 'DOWN',
                 f'Approaching 60s range top ({features.range_pos_60s*100:.0f}% of {features.range_60s_bps:.1f} bps swing)',
                 opt_std.delay_seconds if opt_std else None,
                 opt_std.odds_for_direction('DOWN') if opt_std else None,
             )
-        if features.range_pos_60s <= 0.16 and features.delta_180s_bps >= -10.0 and eff_obi >= -0.05:
+        if (
+            not strong_downtrend
+            and features.range_pos_60s <= 0.14
+            and features.delta_180s_bps >= -max(10.0, 1.2 * vol_30)
+            and eff_obi >= 0.10
+            and features.delta_2s_bps >= -0.20
+        ):
             return (
                 'UP',
                 f'Approaching 60s range bottom ({features.range_pos_60s*100:.0f}% of {features.range_60s_bps:.1f} bps swing)',
                 opt_std.delay_seconds if opt_std else None,
                 opt_std.odds_for_direction('UP') if opt_std else None,
             )
-
-    # 4. Strong order-book wall stacking cleanly before trade flow hits (non-spoofed, non-chasing)
-    if eff_obi >= 0.42 and not spoof_bull and -0.10 <= features.delta_5s_bps <= 1.5 and features.tfi_5s >= 0.15:
-        return (
-            'UP',
-            f'Buyer order-book wall stacking (OBI {eff_obi:+.2f}) — waiting for taker confirmation',
-            opt_std.delay_seconds if opt_std else None,
-            opt_std.odds_for_direction('UP') if opt_std else None,
-        )
-    if eff_obi <= -0.42 and not spoof_bear and -1.5 <= features.delta_5s_bps <= 0.10 and features.tfi_5s <= -0.15:
-        return (
-            'DOWN',
-            f'Seller order-book wall stacking (OBI {eff_obi:+.2f}) — waiting for taker confirmation',
-            opt_std.delay_seconds if opt_std else None,
-            opt_std.odds_for_direction('DOWN') if opt_std else None,
-        )
 
     return None, None, None, None
 
@@ -820,15 +875,75 @@ def evaluate_spread_signal(
         if 5.0 <= norm_ratio <= 95.0:
             crowd_pct = norm_ratio
 
-    # Dynamic regime detection
+    # Dynamic volatility scaling (no low-vol 10 bps ceiling — adapts from 1 bps nights to 20+ bps sessions)
+    vol_30 = max(2.2, typ_30_bps)
     high_vol_regime = (features.range_60s_bps >= max(9.0, 4.0 * ref_spread_bps)) or (typ_30_bps >= 8.0)
+
+    # Flash-crash / liquidation storm pause guard (human +2s-3s click lag is a lottery during cascades)
+    if is_zero_spread_mode and (
+        typ_30_bps >= 28.0
+        or features.range_60s_bps >= 85.0
+        or abs(features.delta_15s_bps) >= 45.0
+    ):
+        return SpreadDecision(
+            direction=SignalDirection.NO_TRADE,
+            quality='EXTREME_VOL',
+            bull_score=0,
+            bear_score=0,
+            margin=0,
+            confidence_pct=50,
+            regime_label='Volatility Pause',
+            reason=(
+                f'{features.game_market} is experiencing an extreme volatility spike '
+                f'({max(typ_30_bps, features.range_60s_bps * 0.5):.1f} bps); waiting for calmer flow.'
+            ),
+            selected_option=preferred_opt,
+            entry_price=features.entry_price,
+            target_price=None,
+            move_to_spread_ratio=typ_30_bps,
+            stake_tier='DEFENSIVE',
+            stake_recommendation='🛡️ Pause & Scan Again Shortly',
+        )
+
     if is_zero_spread_mode:
-        # Calibrated for single-price High Low (quiet ~2.8 bps -> active up to 10.0 bps)
-        stretch_30 = max(2.8, min(10.0, 0.75 * max(typ_30_bps, 3.6)))
-        stretch_15 = stretch_30 * 0.85
+        # Volatility-relative stretch threshold (calm ~4.2 bps; active 15 bps session -> 28.5 bps)
+        stretch_30 = max(3.5, 1.9 * vol_30)
+        stretch_15 = stretch_30 * 0.80
     else:
         stretch_30 = max(3.5, 3.0 * ref_spread_bps)
         stretch_15 = stretch_30 * 0.85
+
+    # Multi-timeframe trend detector — stops firing DOWN into an active uptrend (and UP into downtrends!)
+    uptrend_macro = features.macro_1m_bias == 'BULLISH'
+    downtrend_macro = features.macro_1m_bias == 'BEARISH'
+    uptrend_fast = features.ema_trend == 'BULLISH'
+    downtrend_fast = features.ema_trend == 'BEARISH'
+    straight_rally = (
+        features.delta_30s_bps >= 0.90 * vol_30
+        and features.delta_15s_bps > 0.0
+        and features.delta_5s_bps > 0.0
+        and features.fractal_efficiency >= 0.55
+    )
+    straight_drop = (
+        features.delta_30s_bps <= -0.90 * vol_30
+        and features.delta_15s_bps < 0.0
+        and features.delta_5s_bps < 0.0
+        and features.fractal_efficiency >= 0.55
+    )
+    strong_uptrend = bool(
+        (uptrend_macro and uptrend_fast)
+        or (uptrend_macro and features.delta_180s_bps >= max(10.0, 1.5 * vol_30) and features.delta_30s_bps > 0.0)
+        or (uptrend_fast and straight_rally)
+        or (features.delta_30s_bps >= 1.20 * vol_30 and features.delta_5s_bps > 0.0 and features.delta_2s_bps > 0.0)
+    )
+    strong_downtrend = bool(
+        (downtrend_macro and downtrend_fast)
+        or (downtrend_macro and features.delta_180s_bps <= -max(10.0, 1.5 * vol_30) and features.delta_30s_bps < 0.0)
+        or (downtrend_fast and straight_drop)
+        or (features.delta_30s_bps <= -1.20 * vol_30 and features.delta_5s_bps < 0.0 and features.delta_2s_bps < 0.0)
+    )
+    uptrend_bias = strong_uptrend or (uptrend_macro and not downtrend_fast) or (uptrend_fast and not downtrend_macro and features.delta_30s_bps >= 0.0)
+    downtrend_bias = strong_downtrend or (downtrend_macro and not uptrend_fast) or (downtrend_fast and not uptrend_macro and features.delta_30s_bps <= 0.0)
 
     tfi2 = features.tfi_2s
     has_live_book = features.binance_mid is not None or has_composite
@@ -854,76 +969,133 @@ def evaluate_spread_signal(
         elif lead_metric <= 0 and features.futures_lead_bps < 0:
             lead_metric = min(lead_metric, 0.55 * lead_metric + 0.75 * features.futures_lead_bps)
 
-    # -------------------------------------------------------------------------
-    # MODE 1A: MULTI-EXCHANGE EXHAUSTION REVERSAL / SUPPORT BOUNCE
-    # (64%-90% zero-spread WR in 8h test; remains profitable through +15s delay!)
-    # -------------------------------------------------------------------------
-    pump_exhaustion_flip = pump_stretched and not spoof_bear and (
-        eff_obi <= -0.20
-        or (not has_live_book and tfi2 <= -0.30 and features.delta_2s_bps <= -0.25)
+    # Active reversal proof in zero-spread mode:
+    # NEVER fade a move that is still pushing upward/downward; require genuine depth wall + taker turn.
+    blowoff_up = (
+        features.delta_30s_bps >= max(10.0, 2.6 * vol_30)
+        or features.delta_180s_bps >= max(28.0, 3.2 * vol_30)
     )
-    dump_exhaustion_flip = dump_stretched and not spoof_bull and (
-        eff_obi >= 0.20
-        or (not has_live_book and tfi2 >= 0.30 and features.delta_2s_bps >= 0.25)
+    blowoff_dn = (
+        features.delta_30s_bps <= -max(10.0, 2.6 * vol_30)
+        or features.delta_180s_bps <= -max(28.0, 3.2 * vol_30)
+    )
+    turn_min_bps = max(0.35, 0.12 * vol_30)
+    rev_down_trend_ok = (
+        (not strong_uptrend)
+        or (blowoff_up and eff_obi <= -0.42 and tfi2 <= -0.30 and features.delta_2s_bps <= -turn_min_bps)
+    )
+    rev_up_trend_ok = (
+        (not strong_downtrend)
+        or (blowoff_dn and eff_obi >= 0.42 and tfi2 >= 0.30 and features.delta_2s_bps >= turn_min_bps)
     )
 
     # -------------------------------------------------------------------------
-    # MODE 1B: CALM 3m MACRO OVEREXTENSION REVERSAL (Zero-Spread High Low only)
-    # Requires real multi-exchange order-book absorption (|eff_obi| >= 0.18) or strong fallback
-    # 2s reversal flow so we never blindly fade a runaway crash without liquidity backing!
+    # MODE 1A: MULTI-EXCHANGE EXHAUSTION REVERSAL / SUPPORT BOUNCE
+    # In zero-spread mode, requires strong absorption (|eff_obi| >= 0.35) + opposite taker flow
+    # (|tfi2| >= 0.20) + price no longer accelerating against us + trend permission.
     # -------------------------------------------------------------------------
+    if is_zero_spread_mode:
+        pump_exhaustion_flip = (
+            pump_stretched
+            and not spoof_bear
+            and rev_down_trend_ok
+            and features.delta_2s_bps <= 0.0
+            and (
+                (has_live_book and eff_obi <= -0.35 and tfi2 <= -0.20)
+                or (not has_live_book and tfi2 <= -0.35 and features.delta_2s_bps <= -turn_min_bps)
+            )
+        )
+        dump_exhaustion_flip = (
+            dump_stretched
+            and not spoof_bull
+            and rev_up_trend_ok
+            and features.delta_2s_bps >= 0.0
+            and (
+                (has_live_book and eff_obi >= 0.35 and tfi2 >= 0.20)
+                or (not has_live_book and tfi2 >= 0.35 and features.delta_2s_bps >= turn_min_bps)
+            )
+        )
+    else:
+        pump_exhaustion_flip = pump_stretched and not spoof_bear and (
+            eff_obi <= -0.20
+            or (not has_live_book and tfi2 <= -0.30 and features.delta_2s_bps <= -0.25)
+        )
+        dump_exhaustion_flip = dump_stretched and not spoof_bull and (
+            eff_obi >= 0.20
+            or (not has_live_book and tfi2 >= 0.30 and features.delta_2s_bps >= 0.25)
+        )
+
+    # -------------------------------------------------------------------------
+    # MODE 1B: MACRO 3m OVEREXTENSION REVERSAL (Volatility-adaptive, Zero-Spread High Low only)
+    # Requires >= max(18, 2.8 * vol_30) stretch + real absorption (|eff_obi| >= 0.35) + taker turn.
+    # -------------------------------------------------------------------------
+    macro_thr_180 = max(18.0, 2.8 * vol_30)
+    macro_rng_60 = max(10.0, 1.4 * vol_30)
     macro_top_confirm = (
-        (has_live_book and not spoof_bear and eff_obi <= -0.18)
-        or (not has_live_book and tfi2 <= -0.25 and features.delta_2s_bps <= -0.50)
+        features.delta_2s_bps <= 0.0
+        and rev_down_trend_ok
+        and (
+            (has_live_book and not spoof_bear and eff_obi <= -0.35 and tfi2 <= -0.20)
+            or (not has_live_book and tfi2 <= -0.35 and features.delta_2s_bps <= -max(0.50, turn_min_bps))
+        )
     )
     macro_bot_confirm = (
-        (has_live_book and not spoof_bull and eff_obi >= 0.18)
-        or (not has_live_book and tfi2 >= 0.25 and features.delta_2s_bps >= 0.50)
+        features.delta_2s_bps >= 0.0
+        and rev_up_trend_ok
+        and (
+            (has_live_book and not spoof_bull and eff_obi >= 0.35 and tfi2 >= 0.20)
+            or (not has_live_book and tfi2 >= 0.35 and features.delta_2s_bps >= max(0.50, turn_min_bps))
+        )
     )
     macro_top_fade = (
         is_zero_spread_mode
-        and features.delta_180s_bps >= 18.0
-        and features.range_60s_bps >= 10.0
+        and features.delta_180s_bps >= macro_thr_180
+        and features.range_60s_bps >= macro_rng_60
         and features.range_pos_60s >= 0.85
         and macro_top_confirm
     )
     macro_bot_bounce = (
         is_zero_spread_mode
-        and features.delta_180s_bps <= -18.0
-        and features.range_60s_bps >= 10.0
+        and features.delta_180s_bps <= -macro_thr_180
+        and features.range_60s_bps >= macro_rng_60
         and features.range_pos_60s <= 0.15
         and macro_bot_confirm
     )
 
     # -------------------------------------------------------------------------
-    # MODE 1C: VOLATILE 60s RANGE-EXTREME 5s SPIKE SNAPBACK (never fades slow grinds!)
-    # In zero-spread mode (54.1%-55.6% BE), also require real book absorption (|eff_obi| >= 0.15)
-    # so zero-OBI price noise never degrades win rate below breakeven.
+    # MODE 1C: VOLATILE 60s RANGE-EXTREME 5s SPIKE SNAPBACK (never fades active trends!)
+    # Scaled to live volatility so routine 3 bps wiggles in a 17 bps storm never fire fades.
     # -------------------------------------------------------------------------
-    vol_range_ready = features.range_60s_bps >= max(10.0, 4.5 * ref_spread_bps)
-    vol_top_trend_ok = (features.delta_180s_bps <= 10.0) or (has_live_book and eff_obi <= -0.25)
-    vol_bot_trend_ok = (features.delta_180s_bps >= -10.0) or (has_live_book and eff_obi >= 0.25)
-    vol_top_book_ok = (
-        (has_live_book and not spoof_bear and eff_obi <= -0.15)
-        if is_zero_spread_mode
-        else (not has_live_book or eff_obi <= 0.05)
-    )
-    vol_bot_book_ok = (
-        (has_live_book and not spoof_bull and eff_obi >= 0.15)
-        if is_zero_spread_mode
-        else (not has_live_book or eff_obi >= -0.05)
-    )
+    if is_zero_spread_mode:
+        vol_range_ready = features.range_60s_bps >= max(10.0, 1.5 * vol_30)
+        spike_5_thr = max(3.0, 0.65 * vol_30)
+        vol_top_trend_ok = (not strong_uptrend) and (features.delta_180s_bps <= max(10.0, 1.2 * vol_30))
+        vol_bot_trend_ok = (not strong_downtrend) and (features.delta_180s_bps >= -max(10.0, 1.2 * vol_30))
+        vol_top_book_ok = (
+            has_live_book and not spoof_bear and eff_obi <= -0.35 and tfi2 <= -0.20 and features.delta_2s_bps <= 0.0
+        )
+        vol_bot_book_ok = (
+            has_live_book and not spoof_bull and eff_obi >= 0.35 and tfi2 >= 0.20 and features.delta_2s_bps >= 0.0
+        )
+    else:
+        vol_range_ready = features.range_60s_bps >= max(10.0, 4.5 * ref_spread_bps)
+        spike_5_thr = 3.0
+        vol_top_trend_ok = (features.delta_180s_bps <= 10.0) or (has_live_book and eff_obi <= -0.25)
+        vol_bot_trend_ok = (features.delta_180s_bps >= -10.0) or (has_live_book and eff_obi >= 0.25)
+        vol_top_book_ok = not has_live_book or eff_obi <= 0.05
+        vol_bot_book_ok = not has_live_book or eff_obi >= -0.05
+
     vol_top_fade = (
         vol_range_ready
         and features.range_pos_60s >= 0.88
-        and features.delta_5s_bps >= 3.0
+        and features.delta_5s_bps >= spike_5_thr
         and vol_top_trend_ok
         and vol_top_book_ok
     )
     vol_bot_bounce = (
         vol_range_ready
         and features.range_pos_60s <= 0.12
-        and features.delta_5s_bps <= -3.0
+        and features.delta_5s_bps <= -spike_5_thr
         and vol_bot_trend_ok
         and vol_bot_book_ok
     )
@@ -1046,19 +1218,27 @@ def evaluate_spread_signal(
             bull += 1
     else:
         # -------------------------------------------------------------------------
-        # MODE 2: MULTI-EXCHANGE ANTI-CHASE ORDER-BOOK & FLOW LAUNCH
+        # MODE 2: MULTI-EXCHANGE TREND-AWARE ORDER-BOOK & FLOW LAUNCH
         # -------------------------------------------------------------------------
         strong_lead_bull = lead_metric >= 0.55 and features.tfi_5s >= 0.10
         strong_lead_bear = lead_metric <= -0.55 and features.tfi_5s <= -0.10
-        obi_bull = (eff_obi >= 0.45 or (eff_obi >= 0.28 and strong_lead_bull)) and not spoof_bull
-        obi_bear = (eff_obi <= -0.45 or (eff_obi <= -0.28 and strong_lead_bear)) and not spoof_bear
-        flow_bull = (features.tfi_5s >= 0.35 and tfi2 >= 0.05) or strong_lead_bull
-        flow_bear = (features.tfi_5s <= -0.35 and tfi2 <= -0.05) or strong_lead_bear
+        # Slight threshold easing when entering WITH a confirmed active trend pullback/reload
+        trend_obi_bull = is_zero_spread_mode and uptrend_bias and eff_obi >= 0.38 and features.tfi_5s >= 0.28 and tfi2 >= 0.15 and features.delta_2s_bps >= 0.0
+        trend_obi_bear = is_zero_spread_mode and downtrend_bias and eff_obi <= -0.38 and features.tfi_5s <= -0.28 and tfi2 <= -0.15 and features.delta_2s_bps <= 0.0
+        obi_bull = (eff_obi >= 0.45 or trend_obi_bull or (eff_obi >= 0.28 and strong_lead_bull)) and not spoof_bull
+        obi_bear = (eff_obi <= -0.45 or trend_obi_bear or (eff_obi <= -0.28 and strong_lead_bear)) and not spoof_bear
+        flow_bull = (features.tfi_5s >= 0.35 and tfi2 >= 0.05) or trend_obi_bull or strong_lead_bull
+        flow_bear = (features.tfi_5s <= -0.35 and tfi2 <= -0.05) or trend_obi_bear or strong_lead_bear
 
         if obi_bull and flow_bull:
             bull += 4
+            if is_zero_spread_mode and uptrend_bias:
+                regime = 'Trend Continuation'
+                if uptrend_macro and uptrend_fast:
+                    bull += 1
+                    reasons.append('aligned with 5s + 1m uptrend')
             reasons.append(f'buyer depth (OBI {eff_obi:+.2f}) + aggressive buying ({int((features.tfi_5s + 1) * 50)}%)')
-            if eff_obi >= 0.52:
+            if eff_obi >= 0.55:
                 bull += 1
             if tfi2 >= 0.30:
                 bull += 1
@@ -1068,8 +1248,13 @@ def evaluate_spread_signal(
                 reasons.append(f'{features.fresh_venue_count} exchange books aligned')
         elif obi_bear and flow_bear:
             bear += 4
+            if is_zero_spread_mode and downtrend_bias:
+                regime = 'Trend Continuation'
+                if downtrend_macro and downtrend_fast:
+                    bear += 1
+                    reasons.append('aligned with 5s + 1m downtrend')
             reasons.append(f'seller depth (OBI {eff_obi:+.2f}) + aggressive selling ({int((1 - features.tfi_5s) * 50)}%)')
-            if eff_obi <= -0.52:
+            if eff_obi <= -0.55:
                 bear += 1
             if tfi2 <= -0.30:
                 bear += 1
@@ -1111,25 +1296,81 @@ def evaluate_spread_signal(
         elif spoof_bear and bear > bull:
             bear = 0
 
-        # Falling-Knife hard veto
-        if bull > bear and lead_metric < 0.80:
-            if features.delta_15s_bps < -0.25 or features.delta_5s_bps < -0.15:
-                bull = 0
-        elif bear > bull and lead_metric > -0.80:
-            if features.delta_15s_bps > 0.25 or features.delta_5s_bps > 0.15:
+        # Counter-Trend hard veto in zero-spread mode: never launch DOWN into a strong uptrend (or vice versa)
+        if is_zero_spread_mode:
+            if bear > bull and strong_uptrend and lead_metric > -0.85:
                 bear = 0
+            elif bull > bear and strong_downtrend and lead_metric < 0.85:
+                bull = 0
 
-        # Strict Anti-Chase & Anti-Top/Anti-Bottom hard veto
+        # Falling-Knife hard veto (allows healthy turning pullback WITH an active trend!)
+        if is_zero_spread_mode:
+            knife_5 = max(0.15, 0.12 * vol_30)
+            knife_15 = max(0.25, 0.20 * vol_30)
+            healthy_up_pullback = (
+                uptrend_bias
+                and features.delta_2s_bps > 0.0
+                and tfi2 >= 0.20
+                and eff_obi >= 0.40
+                and features.delta_15s_bps >= -0.40 * vol_30
+                and features.delta_5s_bps >= -0.22 * vol_30
+            )
+            healthy_dn_pullback = (
+                downtrend_bias
+                and features.delta_2s_bps < 0.0
+                and tfi2 <= -0.20
+                and eff_obi <= -0.40
+                and features.delta_15s_bps <= 0.40 * vol_30
+                and features.delta_5s_bps <= 0.22 * vol_30
+            )
+            if bull > bear and lead_metric < 0.80 and not healthy_up_pullback:
+                if features.delta_15s_bps < -knife_15 or features.delta_5s_bps < -knife_5:
+                    bull = 0
+            elif bear > bull and lead_metric > -0.80 and not healthy_dn_pullback:
+                if features.delta_15s_bps > knife_15 or features.delta_5s_bps > knife_5:
+                    bear = 0
+        else:
+            if bull > bear and lead_metric < 0.80:
+                if features.delta_15s_bps < -0.25 or features.delta_5s_bps < -0.15:
+                    bull = 0
+            elif bear > bull and lead_metric > -0.80:
+                if features.delta_15s_bps > 0.25 or features.delta_5s_bps > 0.15:
+                    bear = 0
+
+        # Volatility-adaptive Anti-Chase & Anti-Top/Anti-Bottom hard veto
+        # Preserves exact 2.5 / 3.2 / 5.0 bps in calm markets while scaling cleanly in active sessions!
         lead_cushion = min(1.2, abs(lead_metric)) if ((bull > bear and lead_metric >= 0.80) or (bear > bull and lead_metric <= -0.80)) else 0.0
-        max_chase_5 = 2.5 + (0.5 * lead_cushion)
-        max_chase_15 = max(3.2, 1.8 * ref_spread_bps) + lead_cushion
-        max_chase_30 = max(5.0, 2.8 * ref_spread_bps) + lead_cushion
+        if is_zero_spread_mode:
+            max_chase_5 = max(2.5, 0.45 * vol_30) + (0.5 * lead_cushion)
+            max_chase_15 = max(3.2, 0.85 * vol_30) + lead_cushion
+            max_chase_30 = max(5.0, 1.35 * vol_30) + lead_cushion
+            bull_range_block = (
+                high_vol_regime
+                and (
+                    (uptrend_bias and features.range_pos_60s > 0.88)
+                    or (not uptrend_bias and (features.range_pos_30s > 0.62 or features.range_pos_60s > 0.68))
+                )
+            )
+            bear_range_block = (
+                high_vol_regime
+                and (
+                    (downtrend_bias and features.range_pos_60s < 0.12)
+                    or (not downtrend_bias and (features.range_pos_30s < 0.38 or features.range_pos_60s < 0.32))
+                )
+            )
+        else:
+            max_chase_5 = 2.5 + (0.5 * lead_cushion)
+            max_chase_15 = max(3.2, 1.8 * ref_spread_bps) + lead_cushion
+            max_chase_30 = max(5.0, 2.8 * ref_spread_bps) + lead_cushion
+            bull_range_block = high_vol_regime and (features.range_pos_30s > 0.58 or features.range_pos_60s > 0.62)
+            bear_range_block = high_vol_regime and (features.range_pos_30s < 0.42 or features.range_pos_60s < 0.38)
+
         if bull > bear:
             if (
                 features.delta_5s_bps >= max_chase_5
                 or features.delta_15s_bps >= max_chase_15
                 or features.delta_30s_bps >= max_chase_30
-                or (high_vol_regime and (features.range_pos_30s > 0.58 or features.range_pos_60s > 0.62))
+                or bull_range_block
             ):
                 bull = 0
         elif bear > bull:
@@ -1137,7 +1378,7 @@ def evaluate_spread_signal(
                 features.delta_5s_bps <= -max_chase_5
                 or features.delta_15s_bps <= -max_chase_15
                 or features.delta_30s_bps <= -max_chase_30
-                or (high_vol_regime and (features.range_pos_30s < 0.42 or features.range_pos_60s < 0.38))
+                or bear_range_block
             ):
                 bear = 0
 
@@ -1162,7 +1403,11 @@ def evaluate_spread_signal(
     margin = abs(bull - bear)
     tentative_dir = SignalDirection.UP if bull > bear else (SignalDirection.DOWN if bear > bull else SignalDirection.NO_TRADE)
     top_score = max(bull, bear)
-    dir_key = tentative_dir.value if tentative_dir != SignalDirection.NO_TRADE else 'UP'
+    dir_key = (
+        tentative_dir.value
+        if tentative_dir != SignalDirection.NO_TRADE
+        else ('UP' if preferred_opt.high_odds_pct >= preferred_opt.low_odds_pct else 'DOWN')
+    )
 
     # -------------------------------------------------------------------------
     # STEP 5: PAYOUT-AWARE EV TIMER SELECTION (Zero-Spread High Low vs Legacy Spread)
@@ -1234,19 +1479,18 @@ def evaluate_spread_signal(
                 )
             ratio = typ_move_bps
 
-            # Horizon selection preference calibrated for calm human entries & exact payout tiers:
+            # Horizon selection preference calibrated for calm human entries, trend behavior & exact payouts:
             if opt.delay_seconds <= 15:
-                # SOL 15s (+85%): ideal for crisp fast bursts; reversals prefer calmer 30s (8s window)
-                if is_macro_reversal:
-                    horizon_mult = 0.78
-                elif is_fast_burst and not is_reversal:
+                # SOL 15s (+85%): strong momentum continuation (57% live), poor mean-reversion (42.7% live)
+                # -> block weak 15s reversal knife-catches completely; favor crisp fast trend/book bursts!
+                if is_reversal:
+                    horizon_mult = 0.50
+                elif is_fast_burst:
                     horizon_mult = 1.08
-                elif is_reversal:
-                    horizon_mult = 0.86
                 else:
                     horizon_mult = 0.88
             elif opt.delay_seconds <= 30:
-                # BTC 30s (+85%) / SOL 30s (+80%): core sweet spot for reversals & clean launches
+                # BTC 30s (+85%) / SOL 30s (+80%): core sweet spot for launches, trend continuations & reversals
                 if is_macro_reversal and dir_macro_opt is not None:
                     horizon_mult = 0.94
                 else:
@@ -1255,19 +1499,32 @@ def evaluate_spread_signal(
                 # BTC 1m (+75%): only fires when extreme edge bypasses the gate above
                 horizon_mult = 0.92
             else:
-                # BTC 2m (+80%): zero ties & super calm 10s entry window for macro 3m reversals / stretched RSI
+                # BTC 2m (+80%): zero ties & calm 10s window — require fresh elite order-book consensus
+                # (never late exhausted chases after big 3m moves, and never weak 15s/30s micro-fades!)
+                dir_sign = 1.0 if tentative_dir == SignalDirection.UP else -1.0
+                opp_macro = (
+                    (tentative_dir == SignalDirection.UP and downtrend_macro)
+                    or (tentative_dir == SignalDirection.DOWN and uptrend_macro)
+                )
+                not_chasing_3m = (features.delta_180s_bps * dir_sign) <= max(14.0, 2.0 * vol_30)
+                books_ok_2m = (not has_composite) or (features.fresh_venue_count >= 4 and features.venue_agreement >= 0.67)
+                elite_2m_launch = (
+                    not is_reversal
+                    and not opp_macro
+                    and not_chasing_3m
+                    and books_ok_2m
+                    and (eff_obi * dir_sign) >= 0.48
+                    and (features.tfi_5s * dir_sign) >= 0.35
+                    and (tfi2 * dir_sign) >= 0.20
+                )
                 if is_macro_reversal:
                     horizon_mult = 1.24
-                elif is_reversal and abs(features.delta_180s_bps) >= 8.0:
-                    horizon_mult = 1.16
-                elif not is_reversal and features.macro_1m_bias == ('BULLISH' if tentative_dir == SignalDirection.UP else 'BEARISH') and top_score >= 6:
+                elif is_reversal and abs(eff_obi) >= 0.42 and abs(tfi2) >= 0.25 and abs(features.delta_180s_bps) >= max(10.0, 1.5 * vol_30):
                     horizon_mult = 1.12
-                elif not is_reversal:
-                    # Short 5s order-book micro-launches decay well before 120s — do not fire on 2m
-                    # without strong macro 1m trend alignment!
-                    horizon_mult = 0.62
+                elif elite_2m_launch:
+                    horizon_mult = 1.06
                 else:
-                    horizon_mult = 0.90
+                    horizon_mult = 0.55
 
             z_net = base_z * horizon_mult
             p_win = max(0.05, min(0.70, _norm_cdf(z_net)))
@@ -1404,7 +1661,17 @@ def evaluate_spread_signal(
     # Gate 2: Directional Conviction Gate (+ Stage-1 ARMED pre-alert metadata!)
     if tentative_dir == SignalDirection.NO_TRADE or top_score < min_score or margin < min_margin:
         armed_dir, armed_rsn, armed_sec, armed_pay = _detect_armed_setup(
-            features, eff_obi, stretch_15, stretch_30, spoof_bull, spoof_bear, preferred_opt, macro_opt
+            features,
+            eff_obi,
+            stretch_15,
+            stretch_30,
+            spoof_bull,
+            spoof_bear,
+            preferred_opt,
+            macro_opt,
+            vol_30=vol_30,
+            strong_uptrend=strong_uptrend,
+            strong_downtrend=strong_downtrend,
         )
         return SpreadDecision(
             direction=SignalDirection.NO_TRADE,
@@ -1433,7 +1700,17 @@ def evaluate_spread_signal(
     min_req_ev = 0.08 if (is_zero_spread_mode and best_opt.delay_seconds == 60 and best_opt.odds_for_direction(dir_key) < 80.0) else 0.03
     if best_ev < min_req_ev:
         armed_dir, armed_rsn, armed_sec, armed_pay = _detect_armed_setup(
-            features, eff_obi, stretch_15, stretch_30, spoof_bull, spoof_bear, preferred_opt, macro_opt
+            features,
+            eff_obi,
+            stretch_15,
+            stretch_30,
+            spoof_bull,
+            spoof_bear,
+            preferred_opt,
+            macro_opt,
+            vol_30=vol_30,
+            strong_uptrend=strong_uptrend,
+            strong_downtrend=strong_downtrend,
         )
         dur_lbl = format_duration_label(best_opt.delay_seconds)
         return SpreadDecision(
@@ -1475,11 +1752,16 @@ def evaluate_spread_signal(
 
     # Internal calibrated confidence field (kept honest; Telegram card shows Setup + Est. EV, never fake 96%)
     confidence_pct = max(55, min(78, int(round(best_p_win * 100.0))))
-    quality = (
-        'STRONG'
-        if (top_score >= 6 and margin >= 3 and best_ev >= (0.10 if is_zero_spread_mode else 0.08))
-        else 'CONFIRMED'
-    )
+    # Reserve STRONG exclusively for elite multi-exchange consensus (not 86% of baseline signals)
+    if is_zero_spread_mode:
+        venue_elite = (not has_composite) or (features.fresh_venue_count >= 4 and features.venue_agreement >= 0.67)
+        quality = (
+            'STRONG'
+            if (top_score >= 7 and margin >= 4 and best_ev >= 0.14 and venue_elite)
+            else 'CONFIRMED'
+        )
+    else:
+        quality = 'STRONG' if (top_score >= 6 and margin >= 3 and best_ev >= 0.08) else 'CONFIRMED'
     tier = 'PRIME' if quality == 'STRONG' else 'STANDARD'
     rec = '🔥 High Conviction' if quality == 'STRONG' else '⚡ Standard Stake'
 

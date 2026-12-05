@@ -170,6 +170,14 @@ def format_signal(signal: Signal, *, was_armed: bool = False) -> str:
         hot_pairs = [str(p) for p in (engine_meta.get('hot_pairs') or []) if p in SUPPORTED_SPREAD_PAIRS]
         hot_line = f'\n🔥 Active now: {", ".join(hot_pairs)} — tap below to scan!' if hot_pairs else ''
 
+        if quality == 'EXTREME_VOL':
+            return (
+                f'⏸️ {pair} — NO TRADE\n\n'
+                'Extreme volatility right now — waiting for market to stabilize.'
+                + hot_line
+                + paper
+            )
+
         if quality == 'DEAD_FLAT':
             return (
                 f'⏸️ {pair} — NO TRADE\n\n'

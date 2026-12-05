@@ -84,8 +84,9 @@ def test_evaluate_spread_signal_catches_overextended_spike_exhaustion_reversal_d
         binance_microprice=184.94,
         detrade_price=185.00,
         relative_lead_bps=-0.95,  # +3 bear
-        obi_l5=-0.26,             # +2 bear
-        tfi_5s=-0.35,             # +2 bear
+        obi_l5=-0.40,             # strong seller depth absorption
+        tfi_5s=-0.35,             # aggressive selling
+        tfi_2s=-0.30,             # active 2s reversal flow
         delta_2s_bps=-1.20,       # already snapping back down
         delta_5s_bps=2.0,
         delta_15s_bps=11.5,       # overextended +11.5 bps spike
@@ -438,9 +439,17 @@ def test_anti_chase_blocks_buying_already_overextended_30s_pump_and_fades_on_obi
     dec_chase = evaluate_spread_signal(chasing)
     assert dec_chase.direction == SignalDirection.NO_TRADE
 
-    # 2. Same overextended +5.5 bps pump, NOW OBI flips negative (-0.22) -> Exhaustion Reversal DOWN!
+    # 2. Same overextended blow-off pump, NOW OBI & taker flow flip strongly negative -> Exhaustion Reversal DOWN!
     fading = SpreadFeatures(
-        **{**chasing.to_dict(), 'obi_l5': -0.22, 'tfi_2s': -0.30, 'delta_2s_bps': -0.35}
+        **{
+            **chasing.to_dict(),
+            'delta_30s_bps': 12.0,
+            'delta_15s_bps': 10.0,
+            'obi_l5': -0.46,
+            'tfi_5s': -0.30,
+            'tfi_2s': -0.35,
+            'delta_2s_bps': -0.65,
+        }
     )
     dec_fade = evaluate_spread_signal(fading)
     assert dec_fade.direction == SignalDirection.DOWN
