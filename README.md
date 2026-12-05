@@ -3,8 +3,10 @@
 Telegram AI signal scanner built exclusively for **BC.GAME Classic High Low** (`BC_HIGH_LOW`, `type=1`, Zero Spread, `https://bc.game/trading`).
 
 ## Supported Pairs & Timers
-- **BTC/USD** — `30s (+85%)`, `2m (+80% calm entries)` *(default pair; `1m +75%` skipped unless extreme edge)*
-- **SOL/USD** — `15s (+85%)`, `30s (+80%)` *(`5s` excluded as a human-latency trap)*
+- **BTC/USD** — live-synced every 15s from DeTrade `type=1` (typically `30s`, `1m`, `2m`; default pair)
+- **SOL/USD** — live-synced every 15s from DeTrade `type=1` (typically `30s`, `1m`, plus `15s` whenever BC.GAME enables it; `5s` excluded as a human-latency trap)
+
+Timers paying under `+75%` are skipped automatically (`1m +75%` is extreme-edge only), and any timer BC.GAME removes mid-session is purged immediately on the next live sync.
 
 Low-payout altcoins (`+15%–+65%`) and synthetic `STONKS/USD` are excluded. Users default to `BTC/USD` and can switch anytime via `🪙 Switch Pair`, with **unlimited scans** (`SIGNAL_USER_COOLDOWN_SECONDS=0`).
 

@@ -204,7 +204,9 @@ async def test_two_stage_armed_prealert_callback_and_cancelled_card(monkeypatch)
         assert '🔴 DOWN  •  30s (+85%)' in prealerts[0]
         assert 'spread' not in prealerts[0].lower()
         cancelled_card = signal_views.format_signal(res.signal, was_armed=res.was_armed)
-        assert '⏸️ BTC/USD — CANCELLED' in cancelled_card
+        assert '⏸️ BTC/USD — NO NEW SIGNAL' in cancelled_card
+        assert 'earlier signal is unaffected' in cancelled_card
+        assert 'CANCELLED' not in cancelled_card
         assert 'spread' not in cancelled_card.lower()
     finally:
         db.close()
@@ -686,6 +688,7 @@ async def test_ui_channel_gate_no_reply_keyboard_crash_pair_selector_and_hl_stat
         msg = status_msgs[0]
         assert '🛰️' in msg
         assert '1m: +75% (extreme only)' in msg
+        assert 'Last odds (' in msg
         assert 'BTC/USD is temporarily closed' not in msg
         assert '\n\n🔹 <b>SOL/USD</b>' in msg
     finally:
@@ -819,7 +822,10 @@ def test_stuck_extreme_crowd_ratio_ignored_and_unaligned_2m_launch_blocked():
 
 def test_trend_awareness_never_fades_active_uptrend_and_volatility_pause():
     btc_opts = list(BASELINE_SPREAD_OPTIONS['BTC/USD'])
-    sol_opts = list(BASELINE_SPREAD_OPTIONS['SOL/USD'])
+    sol_opts = [
+        SpreadContractOption('SOL/USD', 15, 0.0, 85.0, 85.0),
+        SpreadContractOption('SOL/USD', 30, 0.0, 80.0, 80.0),
+    ]
 
     # 1. Active volatile uptrend (15 bps typ 30s move, +18 bps rally, still rising!)
     # Previously triggered Mode 1A/1B DOWN because stretch_30 was capped at 10 bps!
@@ -959,3 +965,192 @@ def test_trend_awareness_never_fades_active_uptrend_and_volatility_pause():
     txt = signal_views.format_signal(crash_sig)
     assert 'Extreme volatility right now' in txt
     assert 'spread' not in txt.lower()
+
+
+def test_replace_pair_odds_purges_ghost_and_removed_timers_and_re_enables():
+    from app.integrations.detrade_spread import SpreadOddsRegistry, format_price
+
+    reg = SpreadOddsRegistry()
+    # Baseline for SOL/USD reflects live 30s & 1m (no ghost 15s) and 5-decimal formatting
+    assert [o.delay_seconds for o in reg.get_options_for_pair('SOL/USD')] == [30, 60]
+    assert reg.is_live_synced('SOL/USD') is False
+    assert format_price(57.12345, 'SOL/USD') == '$57.12345'
+
+    # Simulate an earlier live 15s contract existing in memory
+    reg.update_odds_item(
+        {'symbol': 'SOL/USD', 'type': 1, 'time': 15, 'highOdds': 85, 'lowOdds': 85, 'status': True},
+        source='LIVE_REST',
+    )
+    assert [o.delay_seconds for o in reg.get_options_for_pair('SOL/USD')] == [15, 30, 60]
+
+    # BC.GAME stops offering SOL 15s -> replace_pair_odds purges 15s cleanly (and ignores 5s & type=3)
+    count = reg.replace_pair_odds(
+        'SOL/USD',
+        [
+            {'symbol': 'SOL/USD', 'type': 1, 'time': 5, 'highOdds': 85, 'lowOdds': 85, 'status': True},
+            {'symbol': 'SOL/USD', 'type': 3, 'time': 15, 'highOdds': 95, 'lowOdds': 95, 'status': True},
+            {'symbol': 'SOL/USD', 'type': 1, 'time': 30, 'highOdds': 80, 'lowOdds': 80, 'status': True},
+            {'symbol': 'SOL/USD', 'type': 1, 'time': 60, 'highOdds': 60, 'lowOdds': 60, 'status': True},
+        ],
+        source='LIVE_REST',
+    )
+    assert count == 2
+    assert reg.is_live_synced('SOL/USD') is True
+    assert [o.delay_seconds for o in reg.get_options_for_pair('SOL/USD')] == [30, 60]
+    assert all(o.source == 'LIVE_REST' for o in reg.get_options_for_pair('SOL/USD'))
+    snap = reg.snapshot_summary()
+    assert snap['SOL/USD']['live_synced'] is True
+    assert snap['SOL/USD']['live_synced_age_seconds'] is not None
+    assert snap['BTC/USD']['live_synced'] is False
+
+    # If BC.GAME brings SOL 15s back later, replace_pair_odds automatically restores it
+    count_back = reg.replace_pair_odds(
+        'SOL/USD',
+        [
+            {'symbol': 'SOL/USD', 'type': 1, 'time': 15, 'highOdds': 85, 'lowOdds': 85, 'status': True},
+            {'symbol': 'SOL/USD', 'type': 1, 'time': 30, 'highOdds': 80, 'lowOdds': 80, 'status': True},
+        ],
+        source='LIVE_REST',
+    )
+    assert count_back == 2
+    assert [o.delay_seconds for o in reg.get_options_for_pair('SOL/USD')] == [15, 30]
+
+    # Empty authoritative payload clears all timers (no ghost baseline fallback -> MARKET_CLOSED safely)
+    assert reg.replace_pair_odds('SOL/USD', [], source='LIVE_REST') == 0
+    assert reg.get_options_for_pair('SOL/USD') == []
+
+
+@pytest.mark.asyncio
+async def test_refresh_spread_metadata_replaces_odds_and_preserves_on_auth_error(monkeypatch):
+    import httpx
+    from app.integrations import detrade_observer as obs_mod
+    from app.integrations.detrade_spread import SpreadOddsRegistry
+
+    fresh_reg = SpreadOddsRegistry()
+    # Inject a stale 15s SOL timer that must be purged on valid code=0 REST response
+    fresh_reg.update_odds_item(
+        {'symbol': 'SOL/USD', 'type': 1, 'time': 15, 'highOdds': 85, 'lowOdds': 85, 'status': True},
+        source='BASELINE',
+    )
+    monkeypatch.setattr(obs_mod, 'spread_odds_registry', fresh_reg)
+
+    responses: dict[str, dict] = {
+        'BTC/USD': {
+            'code': 0,
+            'data': [
+                {'symbol': 'BTC/USD', 'type': 1, 'time': 30, 'highOdds': 70, 'lowOdds': 70, 'status': True},
+                {'symbol': 'BTC/USD', 'type': 1, 'time': 60, 'highOdds': 65, 'lowOdds': 65, 'status': True},
+                {'symbol': 'BTC/USD', 'type': 1, 'time': 120, 'highOdds': 80, 'lowOdds': 80, 'status': True},
+            ],
+        },
+        'SOL/USD': {
+            'code': 0,
+            'data': [
+                {'symbol': 'SOL/USD', 'type': 1, 'time': 30, 'highOdds': 80, 'lowOdds': 80, 'status': True},
+                {'symbol': 'SOL/USD', 'type': 1, 'time': 60, 'highOdds': 60, 'lowOdds': 60, 'status': True},
+            ],
+        },
+    }
+
+    class FakeResp:
+        def __init__(self, payload: dict, status_code: int = 200):
+            self._payload = payload
+            self.status_code = status_code
+
+        def json(self) -> dict:
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, **_kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def get(self, url: str, params: dict | None = None, headers: dict | None = None):
+            if 'symbol/list' in url:
+                return FakeResp({'code': 0, 'data': []})
+            sym = (params or {}).get('symbol', '')
+            return FakeResp(responses[sym])
+
+    monkeypatch.setattr(httpx, 'AsyncClient', FakeClient)
+    obs = obs_mod.DeTradeObserver()
+    updated = await obs.refresh_spread_metadata(token='dummy-token')
+    assert updated == 5
+    assert [o.delay_seconds for o in fresh_reg.get_options_for_pair('SOL/USD')] == [30, 60]
+    assert [o.delay_seconds for o in fresh_reg.get_options_for_pair('BTC/USD')] == [30, 60, 120]
+
+    # Auth error payload (HTTP 200, code=603, data=None) must NOT wipe synced live contracts
+    responses['SOL/USD'] = {'code': 603, 'msg': 'token expired', 'data': None}
+    responses['BTC/USD'] = {'code': 603, 'msg': 'token expired', 'data': None}
+    assert await obs.refresh_spread_metadata(token='expired-token') == 0
+    assert [o.delay_seconds for o in fresh_reg.get_options_for_pair('SOL/USD')] == [30, 60]
+    assert [o.delay_seconds for o in fresh_reg.get_options_for_pair('BTC/USD')] == [30, 60, 120]
+
+
+@pytest.mark.asyncio
+async def test_run_signal_scan_prevents_overlapping_double_tap_without_lockout(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from app.bot import handlers
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    call_count = 0
+    should_raise = False
+
+    class FakeSignalSvc:
+        def __init__(self, _db):
+            pass
+
+        def get_user_pair(self, _user):
+            return 'BTC/USD'
+
+        async def request_scan(self, user_id, *, watch_seconds=0.0, on_armed=None):
+            nonlocal call_count
+            call_count += 1
+            started.set()
+            await release.wait()
+            if should_raise:
+                raise RuntimeError('transient scan error')
+            return SimpleNamespace(available=False, signal=None, reason='done', was_armed=False)
+
+    class FakeChat:
+        def __init__(self):
+            self.sent: list[str] = []
+
+        async def send_message(self, text, **_kw):
+            self.sent.append(text)
+            return SimpleNamespace(delete=AsyncMock())
+
+    monkeypatch.setattr(handlers, 'UserSignalService', FakeSignalSvc)
+    monkeypatch.setattr(handlers.settings, 'signal_watch_max_seconds', 0.0)
+    handlers._ACTIVE_USER_SCANS.clear()
+
+    user = SimpleNamespace(id=99123)
+    chat = FakeChat()
+    t1 = asyncio.create_task(handlers._run_signal_scan(chat, None, user))
+    await started.wait()
+
+    # Concurrent double-tap while first scan is still active is ignored immediately
+    ran_second = await handlers._run_signal_scan(chat, None, user)
+    assert ran_second is False
+    assert call_count == 1
+
+    release.set()
+    assert await t1 is True
+    assert 99123 not in handlers._ACTIVE_USER_SCANS
+
+    # Immediate back-to-back scan after completion succeeds (zero cooldown / zero lockout)
+    ran_third = await handlers._run_signal_scan(chat, None, user)
+    assert ran_third is True
+    assert call_count == 2
+
+    # Exception still releases lock cleanly via finally
+    should_raise = True
+    with pytest.raises(RuntimeError, match='transient scan error'):
+        await handlers._run_signal_scan(chat, None, user)
+    assert 99123 not in handlers._ACTIVE_USER_SCANS

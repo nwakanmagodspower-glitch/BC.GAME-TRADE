@@ -93,10 +93,11 @@ async def spread_status_command(update: Update, context: ContextTypes.DEFAULT_TY
                 note = ''
             opt_parts.append(f'{lbl}: +{o.high_odds_pct:.0f}%{note}')
         state_badge = '🟢 OPEN' if is_open else '🔒 CLOSED'
+        sync_tag = 'live' if spread_odds_registry.is_live_synced(pair) else 'baseline'
         lines.append('')
         lines.append(f'🔹 <b>{pair}</b> [{state_badge}] — {p_str}{age_str}')
         if is_open:
-            lines.append('   Payouts: ' + (' | '.join(opt_parts) if opt_parts else 'No contracts'))
+            lines.append(f'   Payouts ({sync_tag}): ' + (' | '.join(opt_parts) if opt_parts else 'No contracts'))
         else:
             reopen = spread_odds_registry.get_reopen_time(pair, now=now_dt)
             if reopen is not None:
@@ -111,7 +112,7 @@ async def spread_status_command(update: Update, context: ContextTypes.DEFAULT_TY
             else:
                 lines.append('   Orders are currently paused on BC.GAME.')
             if opt_parts:
-                lines.append('   Last odds: ' + ' | '.join(opt_parts))
+                lines.append(f'   Last odds ({sync_tag}): ' + ' | '.join(opt_parts))
 
     if not status['connected']:
         lines.append('\n💡 Tip: Send <code>/set_token &lt;token&gt;</code> for live 500ms WS sync & payouts.')

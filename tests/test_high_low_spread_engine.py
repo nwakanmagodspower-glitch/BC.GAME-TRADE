@@ -28,7 +28,7 @@ def test_spread_odds_registry_updates_live_spread_and_filters_sub_15s_options():
     opts = reg.get_options_for_pair('SOL/USD')
     delays = [o.delay_seconds for o in opts]
     assert 5 not in delays
-    assert delays == [15, 30]
+    assert delays == [15, 30, 60]
     assert opts[0].spread == 0.0
     assert opts[0].high_odds_pct == pytest.approx(86.0)
     assert opts[1].high_odds_pct == pytest.approx(82.0)

@@ -108,9 +108,14 @@ class DeTradeObserver:
                         )
                         if odds_resp.status_code == 200:
                             body = odds_resp.json()
-                            for item in (body.get('data') or []):
-                                if isinstance(item, dict) and spread_odds_registry.update_odds_item(item, source='LIVE_REST'):
-                                    updated_odds += 1
+                            if isinstance(body, dict) and body.get('code') in (0, None, '0'):
+                                raw_items = body.get('data')
+                                if isinstance(raw_items, list):
+                                    updated_odds += spread_odds_registry.replace_pair_odds(
+                                        pair_key,
+                                        raw_items,
+                                        source='LIVE_REST',
+                                    )
             self.last_metadata_error = None
         except Exception as exc:
             self.last_metadata_error = f'{type(exc).__name__}: {exc}'

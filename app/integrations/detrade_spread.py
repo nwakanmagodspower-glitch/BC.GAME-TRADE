@@ -48,16 +48,16 @@ SUPPORTED_SPREAD_PAIRS: dict[str, SpreadPairSpec] = {
         display_name='BTC/USD',
         price_decimals=2,
         spread_decimals=2,
-        badge='30s (+85%) • 2m (+80%)',
+        badge='30s / 2m',
     ),
     'SOL/USD': SpreadPairSpec(
         game_market='SOL/USD',
         detrade_symbol='SOL-USD',
         binance_symbol='SOLUSDT',
         display_name='SOL/USD',
-        price_decimals=4,
-        spread_decimals=4,
-        badge='15s (+85%) • 30s (+80%)',
+        price_decimals=5,
+        spread_decimals=5,
+        badge='30s (+80%)',
     ),
 }
 
@@ -81,8 +81,8 @@ BASELINE_SPREAD_OPTIONS: dict[str, tuple[SpreadContractOption, ...]] = {
         SpreadContractOption('BTC/USD', 120, 0.0, 80.0, 80.0),
     ),
     'SOL/USD': (
-        SpreadContractOption('SOL/USD', 15, 0.0, 85.0, 85.0),
         SpreadContractOption('SOL/USD', 30, 0.0, 80.0, 80.0),
+        SpreadContractOption('SOL/USD', 60, 0.0, 60.0, 60.0),
     ),
 }
 
@@ -145,9 +145,15 @@ class SpreadOddsRegistry:
         self._pair_allow_trade_ms: dict[str, int | None] = {k: None for k in SUPPORTED_SPREAD_PAIRS}
         self._up_ratio: dict[str, float] = {}
         self._up_ratio_updated_mono: dict[str, float] = {}
+        self._live_synced: dict[str, bool] = {k: False for k in SUPPORTED_SPREAD_PAIRS}
+        self._live_synced_monotonic: dict[str, float] = {}
         for pair, opts in BASELINE_SPREAD_OPTIONS.items():
             for opt in opts:
                 self._options[(pair, opt.delay_seconds)] = opt
+
+    def is_live_synced(self, pair: str) -> bool:
+        norm = normalize_game_market(pair)
+        return bool(self._live_synced.get(norm, False))
 
     def update_symbol_status(
         self,
@@ -229,21 +235,28 @@ class SpreadOddsRegistry:
             return f'{norm} is temporarily closed on BC.GAME — reopens at {local_str} {tz_label} ({utc_str}, in {eta}).'
         return f'{norm} High Low contracts are currently closed on BC.GAME.'
 
-    def update_odds_item(self, payload: dict[str, Any], *, source: str = 'LIVE_WS') -> bool:
-        raw_sym = payload.get('symbol')
+    @staticmethod
+    def _parse_odds_item(
+        payload: dict[str, Any],
+        *,
+        default_symbol: str | None = None,
+        source: str = 'LIVE_WS',
+        now_mono: float | None = None,
+    ) -> SpreadContractOption | None:
+        raw_sym = payload.get('symbol') or default_symbol
         if not raw_sym:
-            return False
+            return None
         sym = str(raw_sym).strip().upper().replace('-', '/')
         if sym not in SUPPORTED_SPREAD_PAIRS:
-            return False
+            return None
         item_type = payload.get('type')
         # Ignore non-Binary (e.g. Spread type=3) frames if type is explicitly specified and != 1
         if item_type is not None:
             try:
                 if int(item_type) != 1:
-                    return False
+                    return None
             except (TypeError, ValueError):
-                return False
+                return None
         try:
             sec = int(payload.get('time') or payload.get('delaySeconds') or 0)
             high_odds = float(payload.get('highOdds') or payload.get('profitRate') or 0.0)
@@ -253,10 +266,10 @@ class SpreadOddsRegistry:
             if 0.0 < low_odds <= 10.0:
                 low_odds = round(low_odds * 100.0, 4)
         except (TypeError, ValueError):
-            return False
+            return None
         # Exclude 5s human-latency traps and invalid odds
         if sec < 15 or high_odds <= 0.0 or low_odds <= 0.0:
-            return False
+            return None
         status_val = payload.get('status')
         is_active = status_val in (None, 1, True, '1', 'ONLINE')
         # NOTE: For Classic High Low (type=1), settlement is single-price (zero spread).
@@ -264,7 +277,7 @@ class SpreadOddsRegistry:
         # strings on type=1 records that are NOT applied as a bid/ask spread in UI or rules.
         # Also do NOT force _pair_order_open=True here because DeTrade serves cached odds
         # even when symbol/list?type=1 marks orderStatus=False (Market Closed until allowTradeTime).
-        self._options[(sym, sec)] = SpreadContractOption(
+        return SpreadContractOption(
             symbol=sym,
             delay_seconds=sec,
             spread=0.0,
@@ -272,9 +285,49 @@ class SpreadOddsRegistry:
             low_odds_pct=low_odds,
             online=is_active,
             source=source,
-            updated_monotonic=time.monotonic(),
+            updated_monotonic=time.monotonic() if now_mono is None else now_mono,
         )
+
+    def update_odds_item(self, payload: dict[str, Any], *, source: str = 'LIVE_WS') -> bool:
+        opt = self._parse_odds_item(payload, source=source)
+        if opt is None:
+            return False
+        self._options[(opt.symbol, opt.delay_seconds)] = opt
         return True
+
+    def replace_pair_odds(
+        self,
+        pair: str,
+        items: list[dict[str, Any]],
+        *,
+        source: str = 'LIVE_REST',
+    ) -> int:
+        """Authoritatively replace all stored contracts for `pair` from a live DeTrade type=1 list.
+
+        Purges any BASELINE or previously live timer that BC.GAME has dynamically removed (e.g. SOL 15s)
+        so the bot can never emit a ghost timer absent from the trading screen.
+        """
+        norm = pair.strip().upper().replace('-', '/')
+        if norm not in SUPPORTED_SPREAD_PAIRS:
+            return 0
+        now_mono = time.monotonic()
+        parsed: dict[int, SpreadContractOption] = {}
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            opt = self._parse_odds_item(item, default_symbol=norm, source=source, now_mono=now_mono)
+            if opt is not None and opt.symbol == norm:
+                parsed[opt.delay_seconds] = opt
+
+        stale_keys = [key for key in self._options if key[0] == norm and key[1] not in parsed]
+        for key in stale_keys:
+            del self._options[key]
+        for sec, opt in parsed.items():
+            self._options[(norm, sec)] = opt
+
+        self._live_synced[norm] = True
+        self._live_synced_monotonic[norm] = now_mono
+        return len(parsed)
 
     def update_sentiment(self, symbol: str, up_ratio: float, *, now_mono: float | None = None) -> None:
         sym = symbol.strip().upper().replace('-', '/')
@@ -307,13 +360,19 @@ class SpreadOddsRegistry:
     def snapshot_summary(self) -> dict[str, Any]:
         result: dict[str, Any] = {}
         now_dt = datetime.now(timezone.utc)
+        now_mono = time.monotonic()
         for pair in SUPPORTED_SPREAD_PAIRS:
             is_open = self.is_pair_online(pair, now=now_dt)
             reopen_dt = self.get_reopen_time(pair, now=now_dt)
             opts = self.get_options_for_pair(pair, include_closed=True)
+            synced_mono = self._live_synced_monotonic.get(pair)
             result[pair] = {
                 'online': self._pair_online.get(pair, True),
                 'order_open': is_open,
+                'live_synced': self._live_synced.get(pair, False),
+                'live_synced_age_seconds': (
+                    round(max(0.0, now_mono - synced_mono), 1) if synced_mono is not None else None
+                ),
                 'reopen_at_utc': reopen_dt.isoformat() if reopen_dt else None,
                 'up_ratio_pct': self._up_ratio.get(pair),
                 'contracts': [

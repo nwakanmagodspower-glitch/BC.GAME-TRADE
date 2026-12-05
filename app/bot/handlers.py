@@ -153,50 +153,63 @@ def _is_access_blocked(user) -> bool:
     return bool(user.is_blocked or user.status == UserStatus.SUSPENDED)
 
 
-async def _run_signal_scan(chat, db, user, *, switched_pair: str | None = None) -> None:
-    svc = UserSignalService(db)
-    active_pair = switched_pair or svc.get_user_pair(user)
-    watch_s = max(0.0, float(settings.signal_watch_max_seconds))
-    pair_open = spread_odds_registry.is_pair_online(active_pair)
-    status_msg = None
-    if watch_s > 0.0 and pair_open:
-        prefix = f'🪙 Switched to {active_pair}\n' if switched_pair else ''
-        try:
-            status_msg = await chat.send_message(f'{prefix}🔎 Scanning {active_pair}… (up to {int(watch_s)}s)')
-        except Exception:
-            status_msg = None
+_ACTIVE_USER_SCANS: set[int] = set()
 
-    async def _on_armed(candidate, remaining_s: float) -> None:
-        nonlocal status_msg
-        pre_text = format_armed_prealert(candidate, remaining_s)
-        if status_msg is not None and hasattr(status_msg, 'edit_text'):
+
+async def _run_signal_scan(chat, db, user, *, switched_pair: str | None = None) -> bool:
+    user_key = int(user.id) if getattr(user, 'id', None) is not None else None
+    if user_key is not None and user_key in _ACTIVE_USER_SCANS:
+        return False
+    if user_key is not None:
+        _ACTIVE_USER_SCANS.add(user_key)
+    try:
+        svc = UserSignalService(db)
+        active_pair = switched_pair or svc.get_user_pair(user)
+        watch_s = max(0.0, float(settings.signal_watch_max_seconds))
+        pair_open = spread_odds_registry.is_pair_online(active_pair)
+        status_msg = None
+        if watch_s > 0.0 and pair_open:
+            prefix = f'🪙 Switched to {active_pair}\n' if switched_pair else ''
             try:
-                await status_msg.edit_text(pre_text)
-                return
+                status_msg = await chat.send_message(f'{prefix}🔎 Scanning {active_pair}… (up to {int(watch_s)}s)')
+            except Exception:
+                status_msg = None
+
+        async def _on_armed(candidate, remaining_s: float) -> None:
+            nonlocal status_msg
+            pre_text = format_armed_prealert(candidate, remaining_s)
+            if status_msg is not None and hasattr(status_msg, 'edit_text'):
+                try:
+                    await status_msg.edit_text(pre_text)
+                    return
+                except Exception:
+                    pass
+            try:
+                status_msg = await chat.send_message(pre_text)
             except Exception:
                 pass
-        try:
-            status_msg = await chat.send_message(pre_text)
-        except Exception:
-            pass
 
-    result = await svc.request_scan(user.id, watch_seconds=watch_s, on_armed=_on_armed)
+        result = await svc.request_scan(user.id, watch_seconds=watch_s, on_armed=_on_armed)
 
-    if status_msg is not None and hasattr(status_msg, 'delete'):
-        try:
-            await status_msg.delete()
-        except Exception:
-            pass
+        if status_msg is not None and hasattr(status_msg, 'delete'):
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
 
-    if not result.available or result.signal is None:
-        await chat.send_message(result.reason, reply_markup=build_scan_prompt_keyboard())
-        return
-    signal = result.signal
-    hot_pairs = (((signal.features_snapshot or {}).get('_engine') or {}).get('hot_pairs') or [])
-    await chat.send_message(
-        format_signal(signal, was_armed=result.was_armed),
-        reply_markup=build_signal_keyboard(signal.direction, signal.id, hot_pairs=hot_pairs),
-    )
+        if not result.available or result.signal is None:
+            await chat.send_message(result.reason, reply_markup=build_scan_prompt_keyboard())
+            return True
+        signal = result.signal
+        hot_pairs = (((signal.features_snapshot or {}).get('_engine') or {}).get('hot_pairs') or [])
+        await chat.send_message(
+            format_signal(signal, was_armed=result.was_armed),
+            reply_markup=build_signal_keyboard(signal.direction, signal.id, hot_pairs=hot_pairs),
+        )
+        return True
+    finally:
+        if user_key is not None:
+            _ACTIVE_USER_SCANS.discard(user_key)
 
 
 async def _send_pair_selector(chat, db, user) -> None:
@@ -204,7 +217,7 @@ async def _send_pair_selector(chat, db, user) -> None:
 
     active_pair = UserSignalService(db).get_user_pair(user)
     btc_badge = _live_pair_badge('BTC/USD', '30s / 2m')
-    sol_badge = _live_pair_badge('SOL/USD', '15s / 30s')
+    sol_badge = _live_pair_badge('SOL/USD', '30s')
     await chat.send_message(
         '🪙 SELECT TRADING PAIR\n\n'
         f'🎯 Active: {active_pair}\n\n'
@@ -222,9 +235,9 @@ async def _send_help(chat) -> None:
         '2️⃣ Tap ⚡ Scan High Low whenever you are ready.\n'
         '• 👀 GET READY means a setup is forming — open the timer on BC.GAME.\n'
         '• 🟢 UP / 🔴 DOWN confirms the entry, timer, and entry window.\n'
-        '• ⏸️ NO TRADE / CANCELLED keeps your stake safe when flow is unclear.\n'
+        '• ⏸️ NO TRADE / NO NEW SIGNAL keeps your stake safe when flow is unclear.\n'
         '• 🔒 MARKET CLOSED shows the exact reopen time.\n\n'
-        '3️⃣ Select the exact Timer shown (15s, 30s, or 2m), use a small flat stake (2%–5%), and tap UP or DOWN.'
+        '3️⃣ Select the exact Timer shown on the signal card, use a small flat stake (2%–5%), and tap UP or DOWN.'
     )
 
 
@@ -508,7 +521,7 @@ async def onboarding_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             await _safe_edit_message_text(
                 query,
                 f'🎯 Style Selected: {chosen_goal}\n\n'
-                '💡 Every signal gives you a 👀 GET READY heads-up, exact Coin (BTC/SOL), Timer (15s, 30s, or 2m), and UP/DOWN direction.\n\n'
+                '💡 Every signal gives you a 👀 GET READY heads-up, exact Coin (BTC/SOL), live Timer, and UP/DOWN direction.\n\n'
                 '📊 Step 2 of 6: What is your trading experience level?',
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton('🟢 Beginner', callback_data=f'onboard:exp:beg:{goal_key}')],
@@ -742,6 +755,9 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
         if query.data in {'menu:signal', 'menu:scan_now'}:
+            if user.id in _ACTIVE_USER_SCANS:
+                await query.answer('🔎 Scan already in progress…')
+                return
             active_pair = UserSignalService(db).get_user_pair(user)
             await query.answer(f'Scanning {active_pair} High Low…')
             await _run_signal_scan(query.message.chat, db, user)
@@ -790,6 +806,9 @@ async def pair_select_callback(update: Update, context: ContextTypes.DEFAULT_TYP
             return
         locked_pair = UserSignalService(db).set_user_pair(user, chosen)
         if action == 'scan' and query.message:
+            if user.id in _ACTIVE_USER_SCANS:
+                await query.answer('🔎 Scan already in progress…')
+                return
             await query.answer(f'Switched to {locked_pair} ✅ Scanning live…')
             await _run_signal_scan(query.message.chat, db, user, switched_pair=locked_pair)
             return

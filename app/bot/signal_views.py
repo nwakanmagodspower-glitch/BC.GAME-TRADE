@@ -196,8 +196,8 @@ def format_signal(signal: Signal, *, was_armed: bool = False) -> str:
 
         if was_armed:
             return (
-                f'⏸️ {pair} — CANCELLED\n\n'
-                'Setup didn’t confirm — stake saved. Tap Scan Again when ready.'
+                f'⏸️ {pair} — NO NEW SIGNAL\n\n'
+                'Preview didn’t confirm on this scan — any earlier signal is unaffected.'
                 + hot_line
                 + paper
             )
