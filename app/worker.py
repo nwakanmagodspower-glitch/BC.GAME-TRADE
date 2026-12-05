@@ -52,7 +52,8 @@ async def main() -> None:
         except NotImplementedError:
             pass
 
-    await market_data_service.start(settings.analysis_pair)
+    from app.integrations.detrade_spread import SUPPORTED_SPREAD_PAIRS
+    await market_data_service.start_multi([spec.binance_symbol for spec in SUPPORTED_SPREAD_PAIRS.values()])
     await background_job_coordinator.start()
     worker_heartbeat_service.health_provider = _critical_worker_health
     await worker_heartbeat_service.start()

@@ -42,11 +42,11 @@ async def _safe_edit_message_text(query, text: str, reply_markup=None) -> None:
 
 LOCKED_TERMINAL_TEXT = (
     'Step Inside Our Official VIP Trading Community 🇳🇬\n\n'
-    'Before you risk a single kobo or use the bot, explore how our zero-spread Classic High Low scanner works.\n\n'
+    'Before you risk a single kobo or use the bot, explore how our BC.GAME High Low scanner works.\n\n'
     'Here is what is inside:\n'
     '• 📊 Live Community Updates — Real trade walkthroughs, session updates, and member feedback.\n'
-    '• 📈 Classic High Low Signals (Zero Spread) — AI signals on BTC/USD (30s +85%, 2m +80%) & SOL/USD (15s +85%, 30s +80%).\n'
-    '• 🎥 Step-by-Step Video Guides — Watch how our Two-Stage 👀 GET READY → 🟢 ENTER alerts work with zero spread.\n\n'
+    '• 📈 Classic High Low Signals — AI signals focused on BTC/USD & SOL/USD.\n'
+    '• 🎥 Step-by-Step Video Guides — Watch how our 👀 GET READY → 🟢 ENTER alerts work.\n\n'
     '👇 Tap below to step inside. Your AI High Low Terminal unlocks automatically once you join!'
 )
 
@@ -96,12 +96,12 @@ async def send_onboarding_welcome(bot, chat_id: int, user, db):
                 await bot.send_video(
                     chat_id=chat_id,
                     video=welcome_video,
-                    caption='🎥 Watch this 1-minute video to see how our Zero-Spread High Low AI signals work on BC.GAME!',
+                    caption='🎥 Watch this 1-minute video to see how our High Low AI signals work on BC.GAME!',
                 )
             except TypeError:
                 await bot.send_video(
                     video=welcome_video,
-                    caption='🎥 Watch this 1-minute video to see how our Zero-Spread High Low AI signals work on BC.GAME!',
+                    caption='🎥 Watch this 1-minute video to see how our High Low AI signals work on BC.GAME!',
                 )
         except Exception:
             pass
@@ -116,11 +116,11 @@ async def send_onboarding_welcome(bot, chat_id: int, user, db):
     text = (
         f'👋 Welcome {first_name}! 🇳🇬\n\n'
         '🤖 WHAT IS THIS SYSTEM?\n'
-        'This is a Multi-Exchange AI Scanner built specifically for BC.GAME’s Classic High Low (Zero Spread) arena — locked strictly to BTC/USD & SOL/USD.\n\n'
-        '⚡ HOW CLASSIC HIGH LOW WORKS:\n'
-        '1️⃣ The AI tracks 6 live L5 order books across Binance Spot, Binance Futures, OKX & Bybit alongside DeTrade’s 500ms Composite Index.\n'
-        '2️⃣ When a setup starts building, you receive a calm 👀 GET READY pre-alert before the 🟢 UP or 🔴 DOWN trigger confirms.\n'
-        '3️⃣ ZERO SPREAD (0.00): Trades start the instant you tap and pay +80% to +85% net profit when price finishes on your side.\n\n'
+        'A Multi-Exchange AI Scanner built for BC.GAME’s Classic High Low — focused on BTC/USD & SOL/USD.\n\n'
+        '⚡ HOW IT WORKS:\n'
+        '1️⃣ Tracks 6 live exchange order books (Binance, OKX & Bybit) alongside DeTrade’s live index.\n'
+        '2️⃣ Sends a 👀 GET READY heads-up before confirming a 🟢 UP or 🔴 DOWN entry.\n'
+        '3️⃣ Automatically filters out low-payout timers (<75%).\n\n'
         '💎 FREE VIP TRIAL:\n'
         'Standard VIP access is ₦50,000/month, and new accounts can request a Free VIP Trial today with unlimited scans.\n\n'
         '💡 YOUR MONEY STAYS IN YOUR CONTROL:\n'
@@ -160,12 +160,9 @@ async def _run_signal_scan(chat, db, user, *, switched_pair: str | None = None) 
     pair_open = spread_odds_registry.is_pair_online(active_pair)
     status_msg = None
     if watch_s > 0.0 and pair_open:
-        prefix = f'🪙 Switched to {active_pair} — match your BC.GAME High Low chart!\n' if switched_pair else ''
+        prefix = f'🪙 Switched to {active_pair}\n' if switched_pair else ''
         try:
-            status_msg = await chat.send_message(
-                f'{prefix}🔎 Scanning live {active_pair} across 6 exchange order books…\n'
-                f'Watching up to {int(watch_s)}s (you’ll see 👀 GET READY as a setup forms).'
-            )
+            status_msg = await chat.send_message(f'{prefix}🔎 Scanning {active_pair}… (up to {int(watch_s)}s)')
         except Exception:
             status_msg = None
 
@@ -203,36 +200,31 @@ async def _run_signal_scan(chat, db, user, *, switched_pair: str | None = None) 
 
 
 async def _send_pair_selector(chat, db, user) -> None:
+    from app.bot.signal_views import _live_pair_badge
+
     active_pair = UserSignalService(db).get_user_pair(user)
+    btc_badge = _live_pair_badge('BTC/USD', '30s / 2m')
+    sol_badge = _live_pair_badge('SOL/USD', '15s / 30s')
     await chat.send_message(
-        '🪙 SELECT YOUR CLASSIC HIGH LOW PAIR\n\n'
-        f'🎯 Currently Locked Pair: {active_pair}\n\n'
-        'Focused strictly on the 2 highest-payout real crypto pairs (zero spread):\n'
-        '• ₿ BTC/USD — 30s (+85%) & 2m (+80% calm entries)\n'
-        '• ⚡ SOL/USD — 15s (+85%) & 30s (+80%)\n\n'
-        'Note: Low-payout altcoins (+15%–+65%) and synthetic STONKS are excluded.',
+        '🪙 SELECT TRADING PAIR\n\n'
+        f'🎯 Active: {active_pair}\n\n'
+        f'• ₿ BTC/USD — {btc_badge}\n'
+        f'• ⚡ SOL/USD — {sol_badge}\n\n'
+        'Note: Timers paying under +75%, low-payout altcoins, and synthetic STONKS are skipped automatically.',
         reply_markup=build_pair_selector_keyboard(active_pair),
     )
 
 
 async def _send_help(chat) -> None:
     await chat.send_message(
-        'ℹ️ HOW IT WORKS — CLASSIC HIGH LOW (ZERO SPREAD)\n\n'
-        '⚡ BC.GAME MULTI-EXCHANGE HIGH LOW GUIDE\n\n'
-        '1️⃣ MATCH YOUR TRADING PAIR\n'
-        'Open BC.GAME High Low (bc.game/trading — NOT High/Low Spread). Choose BTC/USD (default) or tap 🪙 Switch Pair for SOL/USD.\n\n'
-        '2️⃣ TWO-STAGE CALM ENTRY (👀 GET READY → 🟢 ENTER)\n'
-        'Tap ⚡ Scan High Low whenever you are ready. The bot watches 6 live L5 order books across Binance Spot, Binance Futures, OKX & Bybit alongside DeTrade’s 500ms index.\n'
-        '• If a setup starts forming, you get a 👀 GET READY heads-up so you can hover on BC.GAME.\n'
-        '• Once confirmed, you get a 🟢 UP or 🔴 DOWN card with a calm 4s–10s entry window.\n\n'
-        '3️⃣ READ YOUR SIGNAL CARD\n'
-        '• 🟢 UP — Price expected to finish ABOVE your entry price (0.00 spread)\n'
-        '• 🔴 DOWN — Price expected to finish BELOW your entry price (0.00 spread)\n'
-        '• 🔒 MARKET CLOSED — BC.GAME temporarily locked orders (exact reopen time shown)\n'
-        '• ⏸️ NO TRADE / CANCELLED — Setup did not confirm or edge too thin (keep your stake safe)\n'
-        '• Quick legend: BE = breakeven win rate • OBI = order-book depth lean • EV = est. net edge after payout\n\n'
-        '4️⃣ PLACE THE TRADE ON BC.GAME\n'
-        'Select the exact Timer shown (15s, 30s, or 2m), use a small flat stake (2%–5% of balance), and tap UP or DOWN!'
+        'ℹ️ HOW IT WORKS — BC.GAME HIGH LOW\n\n'
+        '1️⃣ Open Classic High Low on BC.GAME (bc.game/trading) and pick BTC/USD or SOL/USD.\n\n'
+        '2️⃣ Tap ⚡ Scan High Low whenever you are ready.\n'
+        '• 👀 GET READY means a setup is forming — open the timer on BC.GAME.\n'
+        '• 🟢 UP / 🔴 DOWN confirms the entry, timer, and entry window.\n'
+        '• ⏸️ NO TRADE / CANCELLED keeps your stake safe when flow is unclear.\n'
+        '• 🔒 MARKET CLOSED shows the exact reopen time.\n\n'
+        '3️⃣ Select the exact Timer shown (15s, 30s, or 2m), use a small flat stake (2%–5%), and tap UP or DOWN.'
     )
 
 
@@ -313,13 +305,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if user.status == UserStatus.APPROVED:
             active_pair = UserSignalService(db).get_user_pair(user)
             welcome_text = (
-                '⚡ BC.GAME HIGH LOW (ZERO SPREAD) — VIP ACCESS\n\n'
+                '⚡ BC.GAME HIGH LOW — VIP ACCESS\n\n'
                 f'👋 Welcome {tg_user.first_name or "Trader"}!\n'
-                f'✅ Access active! 🎯 Active Pair: {active_pair}\n\n'
-                '🚀 Quick Trade Steps:\n'
-                f'1️⃣ Open BC.GAME High Low (bc.game/trading) & select {active_pair}.\n'
-                '2️⃣ Tap ⚡ Scan High Low anytime (Two-Stage 👀 GET READY → 🟢 ENTER alerts).\n'
-                '3️⃣ Match the signal Timer (15s, 30s, or 2m) and tap UP or DOWN — 0.00 spread!'
+                f'✅ Access active • 🎯 Pair: {active_pair}\n\n'
+                f'1️⃣ Open BC.GAME High Low (bc.game/trading) on {active_pair}.\n'
+                '2️⃣ Tap ⚡ Scan High Low below.\n'
+                '3️⃣ Match the timer & tap UP or DOWN.'
             )
             await update.effective_chat.send_message(welcome_text, reply_markup=_approved_menu())
             return
@@ -399,7 +390,7 @@ TIER_INFO = {
         'name': '🥉 Starter (₦5,000 – ₦15,000)',
         'amount': '₦5,000 – ₦15,000',
         'trial': '7 Days Free VIP',
-        'scans': 'Unlimited High Low Scans (BTC & SOL • Zero Spread)',
+        'scans': 'Unlimited High Low Scans (BTC & SOL)',
         'daily_profit': 'Flat stakes (2%–5% per trade)',
         'trial_profit': '2%–5% flat stake / trade (results vary)',
     },
@@ -407,7 +398,7 @@ TIER_INFO = {
         'name': '🥈 Pro (₦15,000 – ₦35,000)',
         'amount': '₦15,000 – ₦35,000',
         'trial': '14 Days Free VIP',
-        'scans': 'Unlimited High Low Scans (BTC & SOL • Zero Spread)',
+        'scans': 'Unlimited High Low Scans (BTC & SOL)',
         'daily_profit': 'Flat stakes (2%–5% per trade)',
         'trial_profit': '2%–5% flat stake / trade (results vary)',
     },
@@ -415,7 +406,7 @@ TIER_INFO = {
         'name': '🥇 VIP (₦35,000 – ₦100,000+)',
         'amount': '₦35,000 – ₦100,000+',
         'trial': '30 Days Free VIP',
-        'scans': 'Unlimited High Low Scans (BTC & SOL • Zero Spread)',
+        'scans': 'Unlimited High Low Scans (BTC & SOL)',
         'daily_profit': 'Flat stakes (2%–5% per trade)',
         'trial_profit': '2%–5% flat stake / trade (results vary)',
     },
@@ -476,7 +467,7 @@ async def _send_deposit_step(update: Update, tier_key: str | None = None, edit: 
     else:
         text = (
             '💳 Step 3 of 6: Choose your starting trading balance:\n\n'
-            'Select the amount you want to fund in your personal BC.GAME account to unlock your Classic High Low AI signals (+80% to +85% zero-spread payouts):\n\n'
+            'Select the amount you want to fund in your personal BC.GAME account to unlock your Classic High Low AI signals:\n\n'
             '🔒 100% Secure: We never ask for passwords or account access. Your deposit stays in your BC.GAME wallet for trading and bank withdrawals.'
         )
         markup = _deposit_tiers_keyboard()
@@ -517,7 +508,7 @@ async def onboarding_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             await _safe_edit_message_text(
                 query,
                 f'🎯 Style Selected: {chosen_goal}\n\n'
-                '💡 Every signal gives you a 👀 GET READY heads-up, exact Coin (BTC/SOL), Timer (15s, 30s, or 2m), and UP/DOWN direction with zero spread.\n\n'
+                '💡 Every signal gives you a 👀 GET READY heads-up, exact Coin (BTC/SOL), Timer (15s, 30s, or 2m), and UP/DOWN direction.\n\n'
                 '📊 Step 2 of 6: What is your trading experience level?',
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton('🟢 Beginner', callback_data=f'onboard:exp:beg:{goal_key}')],
@@ -531,7 +522,7 @@ async def onboarding_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             await query.answer()
             text = (
                 '💳 Step 3 of 6: Choose your starting trading balance:\n\n'
-                'Select the amount you want to fund in your personal BC.GAME account to unlock your Classic High Low AI signals (+80% to +85% zero-spread payouts):\n\n'
+                'Select the amount you want to fund in your personal BC.GAME account to unlock your Classic High Low AI signals:\n\n'
                 '🔒 100% Secure: We never ask for passwords or account access. Your deposit stays in your BC.GAME wallet for trading and bank withdrawals.'
             )
             await _safe_edit_message_text(query, text, reply_markup=_deposit_tiers_keyboard())
@@ -596,14 +587,14 @@ async def text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
             elif text in LEGACY_SIGNAL_BUTTONS:
                 active_pair = UserSignalService(db).get_user_pair(user)
                 await update.effective_chat.send_message(
-                    f'🔄 Menu upgraded to Classic High Low — Zero Spread ({active_pair})! Scanning live now…',
+                    f'🔄 Menu upgraded to Classic High Low ({active_pair})! Scanning now…',
                     reply_markup=_approved_menu(),
                 )
                 await _run_signal_scan(update.effective_chat, db, user)
             elif text in LEGACY_STATS_BUTTONS:
                 active_pair = UserSignalService(db).get_user_pair(user)
                 await update.effective_chat.send_message(
-                    f'🔄 Your menu has been upgraded to Classic High Low — Zero Spread (Active Pair: {active_pair}).\n'
+                    f'🔄 Your menu has been upgraded to Classic High Low (Active Pair: {active_pair}).\n'
                     'Use ⚡ Scan High Low or 🪙 Switch Pair below!',
                     reply_markup=_approved_menu(),
                 )
@@ -709,11 +700,11 @@ async def admin_review_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await context.bot.send_message(
             user.telegram_user_id,
             '🎉 VERIFICATION APPROVED — VIP HIGH LOW ACCESS ACTIVE!\n\n'
-            'Your BC.GAME Classic High Low (Zero Spread) AI terminal is now unlocked.\n\n'
-            '🚀 How to take your first trade:\n'
+            'Your BC.GAME Classic High Low AI terminal is now unlocked.\n\n'
+            '🚀 How to start:\n'
             '1️⃣ Open BC.GAME High Low (https://bc.game/trading).\n'
-            '2️⃣ Select BTC/USD (30s +85%, 2m +80%) or tap 🪙 Switch Pair for SOL/USD (15s +85%, 30s +80%).\n'
-            '3️⃣ Tap ⚡ Scan High Low below, wait for 👀 GET READY → 🟢 ENTER, select the exact Timer, and tap UP or DOWN!',
+            '2️⃣ Pick BTC/USD or tap 🪙 Switch Pair for SOL/USD.\n'
+            '3️⃣ Tap ⚡ Scan High Low, match the timer, and tap UP or DOWN.',
             reply_markup=_approved_menu(),
         )
         await query.message.reply_text(f'✅ Request #{request.id} approved.')
@@ -835,7 +826,7 @@ async def channel_gate_callback(update: Update, context: ContextTypes.DEFAULT_TY
             is_admin = bool(settings.owner_telegram_id and query.from_user.id == settings.owner_telegram_id)
             await _safe_edit_message_text(query, '🔓 Terminal Unlocked! Channel membership confirmed.')
             welcome_back = (
-                '⚡ BC.GAME HIGH LOW (ZERO SPREAD) — VIP ACCESS\n\n'
+                '⚡ BC.GAME HIGH LOW — VIP ACCESS\n\n'
                 f'👋 Welcome back {query.from_user.first_name or "Trader"}!\n'
                 f'🎯 Active Pair: {active_pair}\n'
                 '✅ Access active! Tap ⚡ Scan High Low anytime or use 🪙 Switch Pair to switch between BTC & SOL.'

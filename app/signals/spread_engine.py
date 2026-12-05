@@ -812,7 +812,13 @@ def evaluate_spread_signal(
 
     crowd_pct: float | None = None
     if features.crowd_up_ratio is not None and math.isfinite(features.crowd_up_ratio):
-        crowd_pct = features.crowd_up_ratio * 100.0 if features.crowd_up_ratio <= 1.0 else features.crowd_up_ratio
+        raw_ratio = float(features.crowd_up_ratio)
+        # Convert strictly fractional ratios (0 < r < 1) so 1.0 (= 1%) never flips into 100%.
+        norm_ratio = raw_ratio * 100.0 if (0.0 < raw_ratio < 1.0) else raw_ratio
+        # Ignore degenerate empty-pool / single-bet extremes (e.g. live 0.0% / 100.0% from DeTrade)
+        # so zero open bets never penalize real order-book signals by -2 points.
+        if 5.0 <= norm_ratio <= 95.0:
+            crowd_pct = norm_ratio
 
     # Dynamic regime detection
     high_vol_regime = (features.range_60s_bps >= max(9.0, 4.0 * ref_spread_bps)) or (typ_30_bps >= 8.0)
@@ -1256,6 +1262,10 @@ def evaluate_spread_signal(
                     horizon_mult = 1.16
                 elif not is_reversal and features.macro_1m_bias == ('BULLISH' if tentative_dir == SignalDirection.UP else 'BEARISH') and top_score >= 6:
                     horizon_mult = 1.12
+                elif not is_reversal:
+                    # Short 5s order-book micro-launches decay well before 120s — do not fire on 2m
+                    # without strong macro 1m trend alignment!
+                    horizon_mult = 0.62
                 else:
                     horizon_mult = 0.90
 

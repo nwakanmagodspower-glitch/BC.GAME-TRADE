@@ -236,8 +236,8 @@ def test_spread_protection_and_chop_filters_format_cleanly():
         features_snapshot={'_decision': spread_decision.to_dict()},
     )
     formatted_spread = signal_views.format_signal(spread_sig)
-    assert '⚪ NO TRADE — Spread Protection Active' in formatted_spread
-    assert '🎯 Action: 🛡️ Skip & tap Scan Again in ~10s' in formatted_spread
+    assert '⏸️ BTC/USD — NO TRADE' in formatted_spread
+    assert 'spread' not in formatted_spread.lower()
 
     # 2. Classic High Low (zero spread) blocks frozen DEAD_FLAT ticks
     flat_features = SpreadFeatures(
@@ -280,8 +280,9 @@ def test_spread_protection_and_chop_filters_format_cleanly():
         features_snapshot={'_decision': chop_decision.to_dict()},
     )
     formatted_chop = signal_views.format_signal(chop_sig)
-    assert '⏸️ NO TRADE — Balanced Order Flow' in formatted_chop
-    assert 'AI Capital Protection' in formatted_chop
+    assert '⏸️ SOL/USD — NO TRADE' in formatted_chop
+    assert 'No clear setup right now' in formatted_chop
+    assert 'spread' not in formatted_chop.lower()
 
 
 @pytest.mark.asyncio

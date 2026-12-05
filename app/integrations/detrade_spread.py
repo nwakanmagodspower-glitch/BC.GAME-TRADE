@@ -144,6 +144,7 @@ class SpreadOddsRegistry:
         self._pair_order_open: dict[str, bool] = {k: True for k in SUPPORTED_SPREAD_PAIRS}
         self._pair_allow_trade_ms: dict[str, int | None] = {k: None for k in SUPPORTED_SPREAD_PAIRS}
         self._up_ratio: dict[str, float] = {}
+        self._up_ratio_updated_mono: dict[str, float] = {}
         for pair, opts in BASELINE_SPREAD_OPTIONS.items():
             for opt in opts:
                 self._options[(pair, opt.delay_seconds)] = opt
@@ -275,13 +276,23 @@ class SpreadOddsRegistry:
         )
         return True
 
-    def update_sentiment(self, symbol: str, up_ratio: float) -> None:
+    def update_sentiment(self, symbol: str, up_ratio: float, *, now_mono: float | None = None) -> None:
         sym = symbol.strip().upper().replace('-', '/')
         if sym in SUPPORTED_SPREAD_PAIRS and 0.0 <= up_ratio <= 100.0:
             self._up_ratio[sym] = up_ratio
+            self._up_ratio_updated_mono[sym] = time.monotonic() if now_mono is None else now_mono
 
-    def get_up_ratio(self, pair: str) -> float | None:
-        return self._up_ratio.get(normalize_game_market(pair))
+    def get_up_ratio(self, pair: str, *, max_age_seconds: float = 120.0, now_mono: float | None = None) -> float | None:
+        norm = normalize_game_market(pair)
+        val = self._up_ratio.get(norm)
+        if val is None:
+            return None
+        updated = self._up_ratio_updated_mono.get(norm)
+        if updated is not None and max_age_seconds > 0.0:
+            cur_m = time.monotonic() if now_mono is None else now_mono
+            if (cur_m - updated) > max_age_seconds:
+                return None
+        return val
 
     def get_options_for_pair(self, pair: str, *, include_closed: bool = False) -> list[SpreadContractOption]:
         norm = normalize_game_market(pair)

@@ -84,7 +84,7 @@ async def admin_ops_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         bcast = 'none' if latest_broadcast is None else f'#{latest_broadcast.id} {latest_broadcast.status.value} ({latest_broadcast.sent_count}/{latest_broadcast.recipient_count})'
         text = (
-            '📊 SYSTEM STATUS — CLASSIC HIGH LOW (ZERO SPREAD)\n\n'
+            '📊 SYSTEM STATUS — CLASSIC HIGH LOW\n\n'
             f'Product: {settings.default_product}\n'
             f'Default Pair: {settings.game_market}\n'
             f'Supported Pairs: {", ".join(SUPPORTED_SPREAD_PAIRS.keys())}\n'
@@ -237,18 +237,18 @@ async def approve_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f'• Telegram ID: {user.telegram_user_id}\n'
         f'• Username: @{user.telegram_username or "None"}\n'
         f'• Status: APPROVED\n\n'
-        f'The user now has full access to Classic High Low (Zero Spread) signals.'
+        f'The user now has full access to Classic High Low signals.'
     )
     try:
         from app.bot.handlers import _approved_menu
         await context.bot.send_message(
             user.telegram_user_id,
             '🎉 VIP ACCESS APPROVED!\n\n'
-            'Your BC.GAME Classic High Low (Zero Spread) AI terminal has been activated.\n\n'
+            'Your BC.GAME Classic High Low AI terminal has been activated.\n\n'
             '🚀 How to start:\n'
             '1️⃣ Open BC.GAME High Low (https://bc.game/trading).\n'
-            '2️⃣ Default coin is BTC/USD (30s +85%, 2m +80%) — or tap 🪙 Switch Pair for SOL/USD (15s +85%, 30s +80%).\n'
-            '3️⃣ Tap ⚡ Scan High Low below, wait for 👀 GET READY → 🟢 ENTER, select the Timer, and tap UP or DOWN!',
+            '2️⃣ Pick BTC/USD or tap 🪙 Switch Pair for SOL/USD.\n'
+            '3️⃣ Tap ⚡ Scan High Low, match the timer, and tap UP or DOWN.',
             reply_markup=_approved_menu(),
         )
     except Exception:

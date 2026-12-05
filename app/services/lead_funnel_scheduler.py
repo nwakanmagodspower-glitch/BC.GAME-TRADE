@@ -73,9 +73,9 @@ class LeadFunnelScheduler:
 
                 text = (
                     f"👋 Quick Reminder {first_name}!\n\n"
-                    "Your Classic High Low (Zero Spread) AI Scanner setup is almost complete.\n\n"
-                    "Step inside our official VIP community to see how our Two-Stage 👀 GET READY → 🟢 ENTER alerts work "
-                    "on BTC/USD & SOL/USD (+80% to +85% zero-spread payouts) and request your Free VIP Trial."
+                    "Your Classic High Low AI Scanner setup is almost complete.\n\n"
+                    "Step inside our official VIP community to see how our 👀 GET READY → 🟢 ENTER alerts work "
+                    "on BTC/USD & SOL/USD and request your Free VIP Trial."
                 )
                 try:
                     await bot.send_message(
@@ -108,7 +108,7 @@ class LeadFunnelScheduler:
                 text = (
                     f"⚡ Hey {first_name}!\n\n"
                     "Your VIP Classic High Low terminal reservation is waiting! 🎯\n\n"
-                    "Select your starting balance tier and link your BC.GAME account to unlock unlimited zero-spread AI signals on BTC/USD & SOL/USD.\n\n"
+                    "Select your starting balance tier and link your BC.GAME account to unlock unlimited Classic High Low AI signals on BTC/USD & SOL/USD.\n\n"
                     "Tap /start anytime to continue where you left off!"
                 )
                 try:
@@ -137,7 +137,7 @@ class LeadFunnelScheduler:
                 first_name = user.first_name or "Trader"
                 text = (
                     f"⏳ VIP Terminal Update {first_name}!\n\n"
-                    "We have your BC.GAME User ID on file. To finalize your Classic High Low (Zero Spread) VIP activation, "
+                    "We have your BC.GAME User ID on file. To finalize your Classic High Low VIP activation, "
                     "please upload your deposit proof screenshot here.\n\n"
                     "💡 100% SECURE: Your deposit remains in your personal BC.GAME account to trade with and withdraw anytime."
                 )

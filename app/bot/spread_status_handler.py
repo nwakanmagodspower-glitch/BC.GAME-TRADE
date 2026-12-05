@@ -57,7 +57,7 @@ async def spread_status_command(update: Update, context: ContextTypes.DEFAULT_TY
 
     lines = [
         '<b>🛰️ BC.GAME CLASSIC HIGH LOW</b>',
-        '<i>Zero-Spread Live Status</i>\n',
+        '<i>Live Engine Status</i>\n',
         f'• Binance Spot: {bn_status}',
         f'• Order Books ({sockets_up}/5 sockets • {books_up}/6 L5):',
         f'   Binance Fut {"🟢" if conn.get("binance_fut") else "🔴"} | OKX Spot+Swap {"🟢" if conn.get("okx") else "🔴"}',
@@ -81,9 +81,16 @@ async def spread_status_command(update: Update, context: ContextTypes.DEFAULT_TY
         is_open = spread_odds_registry.is_pair_online(pair, now=now_dt)
         opts = spread_odds_registry.get_options_for_pair(pair, include_closed=True)
         opt_parts = []
+        min_pay = float(getattr(settings, 'high_low_min_payout_pct', 75.0))
         for o in opts:
             lbl = format_duration_label(o.delay_seconds)
-            note = ' (extreme only)' if (o.delay_seconds == 60 and o.high_odds_pct < 80.0) else ''
+            best_p = max(o.high_odds_pct, o.low_odds_pct)
+            if best_p < min_pay:
+                note = f' (paused &lt;{min_pay:.0f}%)'
+            elif o.delay_seconds == 60 and best_p < 80.0:
+                note = ' (extreme only)'
+            else:
+                note = ''
             opt_parts.append(f'{lbl}: +{o.high_odds_pct:.0f}%{note}')
         state_badge = '🟢 OPEN' if is_open else '🔒 CLOSED'
         lines.append('')

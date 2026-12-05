@@ -162,7 +162,13 @@ class MarketDataService:
         return await self.provider.fetch_candles(symbol, interval, limit or settings.market_data_kline_limit)
 
     async def get_cached_candles(self, symbol: str) -> list[Candle] | None:
-        return await self.cache.get_candles(symbol, settings.market_candle_max_age_seconds)
+        # Forming 1m candles age from open_time (:00), so allow one full minute + refresh interval
+        # to prevent ~14s false stale dropouts at the start of every minute.
+        eff_max_age = max(
+            int(settings.market_candle_max_age_seconds),
+            int(settings.market_candle_refresh_seconds) + 65,
+        )
+        return await self.cache.get_candles(symbol, eff_max_age)
 
     async def start(self, symbol: str) -> None:
         if self._task and not self._task.done():

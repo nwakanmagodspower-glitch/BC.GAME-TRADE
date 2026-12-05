@@ -200,11 +200,12 @@ async def test_two_stage_armed_prealert_callback_and_cancelled_card(monkeypatch)
         assert res.available is True
         assert res.was_armed is True
         assert len(prealerts) == 1
-        assert '👀 GET READY — BTC/USD (SETUP FORMING)' in prealerts[0]
-        assert '🔴 DOWN (30s • +85%)' in prealerts[0]
-        assert '5/6 exchange books live' in prealerts[0]
+        assert '👀 GET READY — BTC/USD' in prealerts[0]
+        assert '🔴 DOWN  •  30s (+85%)' in prealerts[0]
+        assert 'spread' not in prealerts[0].lower()
         cancelled_card = signal_views.format_signal(res.signal, was_armed=res.was_armed)
-        assert '⏸️ SETUP CANCELLED — Did Not Confirm' in cancelled_card
+        assert '⏸️ BTC/USD — CANCELLED' in cancelled_card
+        assert 'spread' not in cancelled_card.lower()
     finally:
         db.close()
 
@@ -259,8 +260,9 @@ def test_market_closed_and_payout_too_low_cards_format_cleanly():
         features_snapshot={'_decision': {'quality': 'MARKET_CLOSED'}},
     )
     txt_c = signal_views.format_signal(sig_closed)
-    assert '🔒 MARKET CLOSED ON BC.GAME' in txt_c
+    assert '🔒 BTC/USD — MARKET CLOSED' in txt_c
     assert '01:00 WAT' in txt_c
+    assert 'spread' not in txt_c.lower()
 
     sig_pay = Signal(
         market='BTC/USD',
@@ -272,8 +274,9 @@ def test_market_closed_and_payout_too_low_cards_format_cleanly():
         features_snapshot={'_decision': {'quality': 'PAYOUT_TOO_LOW'}},
     )
     txt_p = signal_views.format_signal(sig_pay)
-    assert '⚠️ NO TRADE — Payout Protection Active' in txt_p
+    assert '⚠️ BTC/USD — NO TRADE (Low Payout)' in txt_p
     assert '+55%' in txt_p
+    assert 'spread' not in txt_p.lower()
 
 
 def test_okx_swap_ct_val_scaling_prevents_100x_cap_distortion():
@@ -719,3 +722,96 @@ async def test_detrade_duplicate_rest_tick_does_not_mask_frozen_feed():
     await obs._ingest_kline_tick({'s': 'BTC-USD', 'p': '50000', 't': stale_ms}, source='REST_BOOTSTRAP')
     assert obs.latest_ticks['BTC-USD']['received_monotonic'] == orig_mono
     assert obs.get_index_snapshot('BTC/USD', max_age_seconds=6.0) is None
+
+
+def test_stuck_extreme_crowd_ratio_ignored_and_unaligned_2m_launch_blocked():
+    from app.integrations.detrade_spread import SpreadOddsRegistry
+
+    # 1. Sentiment staleness expires after 120s
+    reg = SpreadOddsRegistry()
+    reg.update_sentiment('BTC/USD', 62.0, now_mono=100.0)
+    assert reg.get_up_ratio('BTC/USD', now_mono=150.0) == 62.0
+    assert reg.get_up_ratio('BTC/USD', now_mono=225.0) is None
+
+    # 2. Degenerate live 100.0% (BTC) / 0.0% (SOL) pool extremes must NOT penalize clean launches by -2
+    btc_30s = [SpreadContractOption('BTC/USD', 30, 0.0, 85.0, 85.0)]
+    up_launch = SpreadFeatures(
+        game_market='BTC/USD',
+        binance_symbol='BTCUSDT',
+        entry_price=44500.0,
+        binance_mid=44500.0,
+        binance_microprice=44500.0,
+        detrade_price=44500.0,
+        relative_lead_bps=0.1,
+        obi_l5=0.50,
+        tfi_5s=0.45,
+        tfi_2s=0.20,
+        delta_2s_bps=0.2,
+        delta_5s_bps=0.4,
+        delta_15s_bps=0.6,
+        delta_30s_bps=0.8,
+        fractal_efficiency=0.7,
+        ema_trend='BULLISH',
+        realized_15s_move=15.0,
+        realized_30s_move=25.0,
+        realized_60s_move=40.0,
+        crowd_up_ratio=100.0,  # single/empty-pool extreme seen live on DeTrade
+        range_30s_bps=5.0,
+        range_60s_bps=7.0,
+        macro_1m_bias='BEARISH',
+        has_live_range_sample=True,
+    )
+    dec_30 = evaluate_spread_signal(up_launch, options=btc_30s)
+    assert dec_30.direction == SignalDirection.UP
+
+    # Same for SOL 0.0% on a clean DOWN launch
+    down_launch = SpreadFeatures(
+        **{
+            **up_launch.to_dict(),
+            'game_market': 'SOL/USD',
+            'binance_symbol': 'SOLUSDT',
+            'entry_price': 57.0,
+            'binance_mid': 57.0,
+            'binance_microprice': 57.0,
+            'detrade_price': 57.0,
+            'obi_l5': -0.50,
+            'tfi_5s': -0.45,
+            'tfi_2s': -0.35,
+            'delta_2s_bps': -0.2,
+            'delta_5s_bps': -0.4,
+            'delta_15s_bps': -0.6,
+            'delta_30s_bps': -0.8,
+            'ema_trend': 'BEARISH',
+            'crowd_up_ratio': 0.0,
+            'range_15s_bps': 4.0,
+            'realized_15s_move': 0.05,
+            'realized_30s_move': 0.08,
+            'realized_60s_move': 0.12,
+        }
+    )
+    sol_15s = [SpreadContractOption('SOL/USD', 15, 0.0, 85.0, 85.0)]
+    assert evaluate_spread_signal(down_launch, options=sol_15s).direction == SignalDirection.DOWN
+
+    # 3. Unaligned 5s Order-Book Launch must NOT fire on BTC 2m (+80%) when 30s drops <75%
+    btc_2m_only = [
+        SpreadContractOption('BTC/USD', 30, 0.0, 70.0, 70.0),
+        SpreadContractOption('BTC/USD', 60, 0.0, 65.0, 65.0),
+        SpreadContractOption('BTC/USD', 120, 0.0, 80.0, 80.0),
+    ]
+    dec_2m_counter = evaluate_spread_signal(up_launch, options=btc_2m_only)
+    assert dec_2m_counter.direction == SignalDirection.NO_TRADE
+    assert dec_2m_counter.quality == 'LOW_EDGE'
+
+    # Aligned macro 1m trend + high conviction (score >= 6) DOES fire cleanly on BTC 2m (+80%)
+    strong_aligned = SpreadFeatures(
+        **{
+            **up_launch.to_dict(),
+            'obi_l5': 0.58,
+            'tfi_2s': 0.38,
+            'macro_1m_bias': 'BULLISH',
+        }
+    )
+    dec_2m_ok = evaluate_spread_signal(strong_aligned, options=btc_2m_only)
+    assert dec_2m_ok.direction == SignalDirection.UP
+    assert dec_2m_ok.selected_option is not None
+    assert dec_2m_ok.selected_option.delay_seconds == 120

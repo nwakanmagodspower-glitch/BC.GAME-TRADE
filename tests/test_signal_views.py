@@ -71,17 +71,16 @@ def test_spread_signal_displays_pair_timer_spread_target_and_payout(monkeypatch)
         },
     )
     text = signal_views.format_signal(signal)
-    assert 'HIGH LOW — BTC/USD (ZERO SPREAD)' in text
-    assert '🟢 UP SIGNAL • SELECT 30s (+85%)' in text
-    assert '🕒 Entry Time:' in text
-    assert 'WAT (Enter within 8s' in text
-    assert 'Spread: 0.00' in text
-    assert 'Composite: 5/6 books live (OBI +0.44 • 80% aligned)' in text
-    assert '🔥 Setup: STRONG • Exhaustion Reversal (Est. Edge +14% EV)' in text
+    assert '🟢 UP — BTC/USD  •  30s (+85%)' in text
+    assert '🕒 Enter:' in text
+    assert 'WAT (8s)' in text
+    assert '🎯 Ref: $52,840.10' in text
+    assert '🔥 STRONG  •  Exhaustion Reversal (5/6 feeds)' in text
+    assert '👉 Pick 30s & tap UP on BC.GAME.' in text
+    assert 'spread' not in text.lower()
     assert '91%' not in text
-    assert 'Finish ABOVE entry (BE 54.1%)' in text
-    assert 'Select 30s and tap UP on BC.GAME (BTC/USD) now!' in text
     assert 'Up/Down' not in text
+    assert len(text.splitlines()) <= 7
 
 
 def test_dynamic_entry_window_and_hot_pairs_hint(monkeypatch):
@@ -104,7 +103,8 @@ def test_dynamic_entry_window_and_hot_pairs_hint(monkeypatch):
         features_snapshot={'_decision': {'entry_window_seconds': 2, 'regime_label': 'Order-Book Launch'}},
     )
     txt_15 = signal_views.format_signal(sig_15)
-    assert '22:00:00 → 22:00:02 WAT (Enter within 2s' in txt_15
+    assert '22:00:00 – 22:00:02 WAT (2s)' in txt_15
+    assert 'spread' not in txt_15.lower()
 
     # 2. 30s Exhaustion Reversal -> 5s dynamic entry window
     sig_rev = Signal(
@@ -122,7 +122,8 @@ def test_dynamic_entry_window_and_hot_pairs_hint(monkeypatch):
         features_snapshot={'_decision': {'entry_window_seconds': 5, 'regime_label': 'Exhaustion Reversal'}},
     )
     txt_rev = signal_views.format_signal(sig_rev)
-    assert '22:00:00 → 22:00:05 WAT (Enter within 5s' in txt_rev
+    assert '22:00:00 – 22:00:05 WAT (5s)' in txt_rev
+    assert 'spread' not in txt_rev.lower()
 
     # 3. NO TRADE card surfaces active supported sibling pair (SOL/USD)
     sig_nt = Signal(
@@ -139,7 +140,8 @@ def test_dynamic_entry_window_and_hot_pairs_hint(monkeypatch):
         },
     )
     txt_nt = signal_views.format_signal(sig_nt)
-    assert '🔥 Active Setup Now: SOL/USD — tap below to Switch & Scan!' in txt_nt
+    assert '🔥 Active now: SOL/USD — tap below to scan!' in txt_nt
+    assert 'spread' not in txt_nt.lower()
 
     kb_nt = signal_views.build_signal_keyboard(SignalDirection.NO_TRADE, hot_pairs=['SOL/USD'])
     texts = button_texts(kb_nt)
@@ -160,8 +162,8 @@ def test_no_trade_spread_protection_message():
         features_snapshot={'_decision': {'quality': 'SPREAD_TOO_WIDE'}},
     )
     text = signal_views.format_signal(signal)
-    assert '⚪ NO TRADE — Spread Protection Active' in text
-    assert '5.70' in text
+    assert '⏸️ BTC/USD — NO TRADE' in text
+    assert 'spread' not in text.lower()
 
 
 def test_paper_direction_is_explicitly_non_actionable(monkeypatch):
@@ -180,4 +182,5 @@ def test_paper_direction_is_explicitly_non_actionable(monkeypatch):
     )
     text = signal_views.format_signal(signal)
     assert 'PAPER VALIDATION' in text
-    assert 'Recorded for PAPER validation only.' in text
+    assert 'do not trade' in text
+    assert 'spread' not in text.lower()

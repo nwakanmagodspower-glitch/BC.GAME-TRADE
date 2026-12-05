@@ -119,11 +119,14 @@ class PaperValidationService:
             and s.reference_expiry_price is None
             for s in directional
         )
+        def _aware(dt: datetime) -> datetime:
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
         stuck_active = sum(
             s.status == SignalStatus.ACTIVE
             and s.expiry_at is not None
-            and now > s.expiry_at
-            and (now - s.expiry_at).total_seconds() > max(10, settings.market_data_max_age_seconds * 3)
+            and now > _aware(s.expiry_at)
+            and (now - _aware(s.expiry_at)).total_seconds() > max(10, settings.market_data_max_age_seconds * 3)
             for s in directional
         )
         versions = tuple(sorted({s.strategy_version for s in signals}))

@@ -89,7 +89,7 @@ class Settings(BaseSettings):
     market_data_kline_limit: int = 120
     market_data_rest_max_response_bytes: int = 1_000_000
     market_candle_refresh_seconds: int = 15
-    market_candle_max_age_seconds: int = 60
+    market_candle_max_age_seconds: int = 90
     market_data_future_skew_seconds: float = 2.0
     market_trade_buffer_size: int = 50_000
 

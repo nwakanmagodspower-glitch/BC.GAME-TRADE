@@ -77,7 +77,7 @@ async def preflight_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     )
 
     await update.effective_chat.send_message(
-        '🎬 CLASSIC HIGH LOW PREFLIGHT (ZERO SPREAD)\n\n'
+        '🎬 CLASSIC HIGH LOW PREFLIGHT\n\n'
         f'Verdict: {"READY TO SCAN" if recording_ready else "WAIT — NOT READY"}\n'
         f'Signals: {"ON" if signals_enabled else "OFF"} • Mode: {settings.signal_mode.upper()}\n'
         f'Markets: {pair_states}\n'
@@ -86,5 +86,5 @@ async def preflight_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         f'DeTrade Index ({settings.game_market}): {"FRESH" if detrade_ready else "WARMING UP"} ({dual_ws})\n'
         f'1m Context Candles: {"READY" if candles else "OPTIONAL"}\n'
         f'Last prediction compute: {compute_text}\n\n'
-        'Zero-spread High Low + Two-Stage 👀 GET READY → 🟢 ENTER alerts active.'
+        'Classic High Low + Two-Stage 👀 GET READY → 🟢 ENTER alerts active.'
     )
